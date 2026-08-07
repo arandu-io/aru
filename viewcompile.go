@@ -42,8 +42,8 @@ func compileViews(root string, stdout io.Writer) error {
 	}
 
 	// Layouts first: a page that extends one and declares no `@go` block takes
-	// the layout's data type, which is the same contract Blade has -- the page
-	// hands the layout what the layout asks for.
+	// the struct the layout declares, which is the same contract Blade has --
+	// the page hands the layout what the layout asks for.
 	sort.Slice(sources, func(i, j int) bool {
 		li := strings.Contains(sources[i], string(filepath.Separator)+"layouts"+string(filepath.Separator))
 		lj := strings.Contains(sources[j], string(filepath.Separator)+"layouts"+string(filepath.Separator))
@@ -72,12 +72,14 @@ func compileViews(root string, stdout io.Writer) error {
 		}
 
 		name := kyse.Name(dir, source)
-		dataType := declaredType(file)
+		dataType := kyse.DeclaredType(file)
 		if dataType == "" && file.Extends != "" {
 			dataType = inherited[file.Extends]
 		}
-		if declaredType(file) != "" {
-			inherited[name] = dataType
+		// What a page inherits is the struct, never the interface a layout
+		// renders with: a page reads fields, and an interface has none.
+		if t := kyse.PageType(file); t != "" {
+			inherited[name] = t
 		}
 
 		out, err := kyse.Generate(file, name, dataType)
@@ -114,25 +116,4 @@ func findViews(dir string) ([]string, error) {
 		return nil
 	})
 	return out, err
-}
-
-// declaredType finds the type a view declared in its `@go` block.
-//
-// The first `type X struct` or `type X interface` is the page data. A view that
-// declares none and extends a layout takes the layout's.
-func declaredType(f *kyse.File) string {
-	for _, block := range f.Go {
-		for _, line := range strings.Split(block, "\n") {
-			line = strings.TrimSpace(line)
-			if !strings.HasPrefix(line, "type ") {
-				continue
-			}
-			if strings.Contains(line, " struct") || strings.Contains(line, " interface") {
-				if fields := strings.Fields(line); len(fields) >= 2 {
-					return fields[1]
-				}
-			}
-		}
-	}
-	return ""
 }

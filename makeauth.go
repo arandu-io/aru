@@ -127,9 +127,20 @@ and, in the k.Register(...) list, in place of auth.New:
 
     authui.New(authService, sessions, csrf, auth.FixedTenant(cfg.Auth.Tenant)),
 
-Register one or the other, never both: they answer the same path. The
-framework's has the minimum markup that exists so authentication could be
-tested at all; this one has a page.
+Replace it, do not add to it. This module carries the framework's inside it, so
+the users table is still created and still has one owner; registering both
+would answer the same path twice and migrate the same table twice. What
+changes is the screen: the framework's has the minimum markup that exists so
+authentication could be tested at all, and this one has a page.
+
+And one line in the routes.Deps literal, because the HomeController this command
+replaced now takes the two the layout needs:
+
+    Home: controllers.NewHomeController(cfg.App.Name, sessions, csrf),
+
+The layout the kit installs draws a sign-out form and puts the CSRF token in
+hx-headers. Without those two the landing page offers "Login" to somebody who
+just signed in, and every write from it is refused with 419.
 
 Six of the nine views have no route, and that is the shape of the kit rather
 than something missing. It publishes the screens; the handlers behind

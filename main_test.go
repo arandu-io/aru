@@ -174,6 +174,44 @@ func TestNewRefusesWhatItCannotDo(t *testing.T) {
 	}
 }
 
+// TestTheSkeletonsOwnTestsDoNotTravel.
+//
+// The skeleton's tests are copied into every project `aru new` creates, and
+// almost all of them should be: they exercise the running application, and stay
+// true after the owner has rewritten every page. skeleton_test.go is the one
+// that does not -- it reads the files the skeleton ships and judges their
+// content, so it fails an owner who edits their own CI, their own arandu.toml
+// or their own favicon. That is a test somebody deletes, and the file they
+// delete is not the file that would have caught the real mistake.
+//
+// So it goes out with the history, and nothing else does.
+func TestTheSkeletonsOwnTestsDoNotTravel(t *testing.T) {
+	project := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(project, ".git", "refs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"skeleton_test.go", "main_test.go", "public_test.go"} {
+		if err := os.WriteFile(filepath.Join(project, name), []byte("package main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := dropSkeletonFurniture(project); err != nil {
+		t.Fatalf("dropSkeletonFurniture: %v", err)
+	}
+
+	for _, gone := range []string{".git", "skeleton_test.go"} {
+		if _, err := os.Stat(filepath.Join(project, gone)); !os.IsNotExist(err) {
+			t.Errorf("%s survived into the project", gone)
+		}
+	}
+	for _, kept := range []string{"main_test.go", "public_test.go"} {
+		if _, err := os.Stat(filepath.Join(project, kept)); err != nil {
+			t.Errorf("%s was removed, and it tests the application rather than the skeleton: %v", kept, err)
+		}
+	}
+}
+
 // TestDelegationRequiresAProject covers the most common mistake with these three
 // commands: running them from the wrong directory.
 func TestDelegationRequiresAProject(t *testing.T) {

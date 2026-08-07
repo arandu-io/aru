@@ -100,6 +100,33 @@ func TestTheInstructionCallsTheConstructorWithItsArity(t *testing.T) {
 	}
 }
 
+// TestTheInstructionRewiresTheHomeController is the same check for the other
+// constructor the command replaced.
+//
+// The kit publishes HomeController, and it now takes the session store and the
+// CSRF issuer -- without them the landing page cannot say who is signed in and
+// hands HTMX an empty token. bootstrap/app.go still calls the old signature, so
+// the instruction has to name the new one: an example with the wrong arity is an
+// example that does not compile, and this one is followed by hand.
+func TestTheInstructionRewiresTheHomeController(t *testing.T) {
+	project := throwawayProject(t)
+
+	var out, errOut strings.Builder
+	if err := makeAuth(nil, &out, &errOut); err != nil {
+		t.Fatalf("make:auth: %v\n%s", err, errOut.String())
+	}
+	message := out.String()
+
+	want := functionArity(t, filepath.Join(project, "app", "Http", "Controllers", "HomeController.go"), "NewHomeController")
+	got, ok := callArity(message, "controllers.NewHomeController(")
+	if !ok {
+		t.Fatalf("the instruction never says how to build the HomeController it replaced:\n%s", message)
+	}
+	if got != want {
+		t.Errorf("the instruction calls NewHomeController with %d arguments, and it takes %d:\n%s", got, want, message)
+	}
+}
+
 // TestTheKitSaysItsScreensHaveNoRoutes: nine screens land and three paths
 // answer. Somebody who generates nine and finds six 404s concludes the command
 // is broken, so the command has to say so itself -- the restriction is in ADR
@@ -199,15 +226,20 @@ func declaredSymbols(t *testing.T, project string) map[string]map[string]bool {
 // constructorArity counts the parameters of authui.New as written.
 func constructorArity(t *testing.T, project string) int {
 	t.Helper()
+	return functionArity(t, filepath.Join(project, "app", "Http", "Controllers", "Auth", "LoginController.go"), "New")
+}
 
-	path := filepath.Join(project, "app", "Http", "Controllers", "Auth", "LoginController.go")
+// functionArity counts the parameters of one top-level function as written.
+func functionArity(t *testing.T, path, name string) int {
+	t.Helper()
+
 	file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil || fn.Name.Name != "New" {
+		if !ok || fn.Recv != nil || fn.Name.Name != name {
 			continue
 		}
 		n := 0
@@ -217,7 +249,7 @@ func constructorArity(t *testing.T, project string) int {
 		}
 		return n
 	}
-	t.Fatalf("%s declares no New", path)
+	t.Fatalf("%s declares no %s", path, name)
 	return 0
 }
 

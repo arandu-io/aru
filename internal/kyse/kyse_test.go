@@ -394,3 +394,76 @@ func TestElseOutsideIfDoesNotCompile(t *testing.T) {
 		t.Errorf("a stray @else generated valid Go, so nothing reports it:\n%s", out)
 	}
 }
+
+// A layout that carries both: the interface it renders with, and the page data
+// the kit that ships it uses. `aru make:auth` writes exactly this file.
+const layoutWithContractSource = `//go:build kyse
+
+package views
+
+@go
+// AuthPage is what the kit's own screens render from. It is declared first on
+// purpose: which of the two the layout renders with is decided by what they
+// are, never by the order somebody wrote them in.
+type AuthPage struct {
+	Page
+	Email string
+}
+
+// Layout is what every page hands this layout.
+type Layout interface {
+	PageTitle() string
+}
+@endgo
+
+<!doctype html>
+<html lang="en">
+<head><title>{{ .PageTitle() }}</title></head>
+<body>
+    @yield('content')
+</body>
+</html>
+`
+
+// TestALayoutRendersWithItsInterface pins the difference between the two types a
+// layout may declare, which is what decides whether pages with different data
+// can share it.
+//
+// The layout renders with the interface: pages that extend it bring their own
+// struct, and a layout typed by one of those structs renders that page and
+// answers "the controller and the view disagree about the data" for every other
+// one. What a page inherits, when it declares nothing itself, is the struct --
+// a page reads fields, and an interface has none.
+func TestALayoutRendersWithItsInterface(t *testing.T) {
+	f, err := kyse.Parse("resources/views/layouts/app.kyse.go", layoutWithContractSource)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	if got := kyse.DeclaredType(f); got != "Layout" {
+		t.Errorf("the layout renders with %q, want the interface Layout: a layout typed by one page's struct renders that page and nothing else", got)
+	}
+	if got := kyse.PageType(f); got != "AuthPage" {
+		t.Errorf("a page extending it inherits %q, want the struct AuthPage", got)
+	}
+
+	out, err := kyse.Generate(f, "layouts.app", kyse.DeclaredType(f))
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if !strings.Contains(string(out), "data.(Layout)") {
+		t.Errorf("the generated layout does not assert the interface:\n%s", out)
+	}
+}
+
+// TestAPageThatDeclaresAStructRendersWithIt: the struct wins over nothing, and
+// there is no interface to confuse it with.
+func TestAPageThatDeclaresAStructRendersWithIt(t *testing.T) {
+	f, err := kyse.Parse("resources/views/home.kyse.go", homeSource)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if got := kyse.DeclaredType(f); got != "HomeData" {
+		t.Errorf("the page renders with %q, want HomeData", got)
+	}
+}

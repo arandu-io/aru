@@ -190,6 +190,51 @@ func OutputPath(viewsDir, source string) string {
 	return viewsDir + "/" + strings.ReplaceAll(rel, "/", "_") + ".go"
 }
 
+// DeclaredType is the type a view renders with, from its `@go` block.
+//
+// A layout declares an interface, and that is what it renders with. It has to
+// be an interface: the pages that extend a layout each bring their own struct,
+// and a layout typed by one of those structs renders that page and nothing else
+// -- which is how `aru make:auth` used to leave every other page in the project
+// answering 500 with "the controller and the view disagree about the data".
+//
+// A page declares a struct. A file that declares both is a layout that also
+// ships the page data of its own kit; the interface is still what it renders
+// with, and the struct is what PageType hands to the pages below it.
+func DeclaredType(f *File) string {
+	if t := firstDeclared(f, "interface"); t != "" {
+		return t
+	}
+	return firstDeclared(f, "struct")
+}
+
+// PageType is what a view extending this one renders with when it declares no
+// type of its own.
+//
+// The struct, never the interface. A page asserts its data to a concrete type
+// and then reads fields off it; asserting to the layout's interface would
+// compile the assertion and fail on the first field read.
+func PageType(f *File) string { return firstDeclared(f, "struct") }
+
+// firstDeclared is the first `type X <kind>` of the `@go` blocks, in order.
+//
+// A line, not a Go parse: the block is copied verbatim into the generated file
+// and the Go compiler is what checks it. This only has to name the type.
+func firstDeclared(f *File, kind string) string {
+	for _, block := range f.Go {
+		for _, line := range strings.Split(block, "\n") {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, "type ") || !strings.Contains(line, " "+kind) {
+				continue
+			}
+			if fields := strings.Fields(line); len(fields) >= 2 {
+				return fields[1]
+			}
+		}
+	}
+	return ""
+}
+
 // Name is the name a view is rendered by: the path under resources/views, with
 // dots. `auth/login.kyse.go` is rendered as "auth.login", which is exactly how
 // Laravel names it.

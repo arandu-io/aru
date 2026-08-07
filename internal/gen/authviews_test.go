@@ -11,10 +11,16 @@ import (
 	"github.com/arandu-io/aru/internal/kyse"
 )
 
-// dataType is what a page renders from. Only the layout declares it; the eight
-// pages inherit it, which is what `aru view:build` does when a view extends a
-// layout and brings no @go block of its own.
+// dataType is what a page of the kit renders from. Only the layout declares it;
+// the eight pages inherit it, which is what `aru view:build` does when a view
+// extends a layout and brings no @go block of its own.
 const dataType = "AuthPage"
+
+// layoutType is what the layout itself renders from, and it is deliberately not
+// dataType. The layout takes the interface, so it renders any page that
+// satisfies it -- including the ones `aru make:module` wrote before this
+// command ran.
+const layoutType = "Layout"
 
 // TestTheAuthViewsCompile is the check that matters: every one of the nine goes
 // through the same compiler `aru view:build` runs, and the Go it emits parses.
@@ -36,7 +42,11 @@ func TestTheAuthViewsCompile(t *testing.T) {
 			t.Errorf("%s does not compile:\n%v", f.Path, err)
 			continue
 		}
-		out, err := kyse.Generate(file, name, dataType)
+		want := dataType
+		if strings.Contains(filepath.ToSlash(f.Path), "/layouts/") {
+			want = layoutType
+		}
+		out, err := kyse.Generate(file, name, want)
 		if err != nil {
 			t.Errorf("%s: %v", f.Path, err)
 			continue
@@ -149,7 +159,11 @@ func TestTheAuthViewsReachForNoHelper(t *testing.T) {
 // when it explains why there is no @error and no route(). Scanning the whole
 // file would make every one of these checks fail on a comment.
 func markup(f gen.File) string {
-	body := string(f.Content)
+	return markupOf(string(f.Content))
+}
+
+// markupOf is markup, for a view already read as a string.
+func markupOf(body string) string {
 	start := strings.Index(body, "@go")
 	end := strings.Index(body, "@endgo")
 	if start < 0 || end < start {
@@ -168,4 +182,65 @@ func authView(t *testing.T, want string) string {
 	}
 	t.Fatalf("there is no view at %s", want)
 	return ""
+}
+
+// TestTheLayoutRendersEveryPageAndNotOnlyItsOwn is the regression guard for the
+// bug that made this command unusable next to `aru make:module`.
+//
+// make:auth replaces layouts/app and leaves every existing page alone. When the
+// replacement was typed by AuthPage, the pages already in the project answered
+//
+//	view "layouts.app" takes AuthPage and got views.InvoicesIndexData.
+//	The controller and the view disagree about the data
+//
+// on every request. The layout has to render with the interface, and AuthPage
+// has to be just another page that satisfies it.
+func TestTheLayoutRendersEveryPageAndNotOnlyItsOwn(t *testing.T) {
+	file, err := kyse.Parse("layouts/app.kyse.go", authView(t, "layouts/app.kyse.go"))
+	if err != nil {
+		t.Fatalf("the layout does not compile: %v", err)
+	}
+
+	if got := kyse.DeclaredType(file); got != layoutType {
+		t.Errorf("the layout renders with %q; a layout typed by one page's struct answers 500 for every other page", got)
+	}
+	if got := kyse.PageType(file); got != dataType {
+		t.Errorf("the pages of the kit inherit %q, want %s", got, dataType)
+	}
+
+	out, err := kyse.Generate(file, "layouts.app", kyse.DeclaredType(file))
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if !strings.Contains(string(out), "data.("+layoutType+")") {
+		t.Errorf("the generated layout does not assert the interface:\n%s", out)
+	}
+}
+
+// TestTheKitsPageEmbedsTheSkeletonsPage: AuthPage is not a second answer to
+// "what does the layout draw". It embeds views.Page like every other page in the
+// project, which is what keeps the chrome declared once.
+func TestTheKitsPageEmbedsTheSkeletonsPage(t *testing.T) {
+	layout := authView(t, "layouts/app.kyse.go")
+
+	i := strings.Index(layout, "type AuthPage struct {")
+	if i < 0 {
+		t.Fatal("the layout declares no AuthPage")
+	}
+	body := layout[i:]
+	if end := strings.Index(body, "\n}"); end > 0 {
+		body = body[:end]
+	}
+	if !strings.Contains(body, "\n\tPage\n") {
+		t.Errorf("AuthPage does not embed Page, so it repeats the chrome the layout draws:\n%s", body)
+	}
+
+	// And the fields Page carries are not declared a second time here: two
+	// AppName fields would not compile, and one shadowing the other silently is
+	// worse.
+	for _, field := range []string{"AppName string", "Title string", "Token string", "UserName string"} {
+		if strings.Contains(body, "\n\t"+field) {
+			t.Errorf("AuthPage declares %q, which views.Page already carries", field)
+		}
+	}
 }

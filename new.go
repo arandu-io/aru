@@ -63,9 +63,8 @@ func newProject(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("cloning the skeleton: %w", err)
 	}
 
-	// The skeleton's history is not the project's history.
-	if err := os.RemoveAll(filepath.Join(name, ".git")); err != nil {
-		return fmt.Errorf("removing the skeleton history: %w", err)
+	if err := dropSkeletonFurniture(name); err != nil {
+		return err
 	}
 
 	if err := rewriteModulePath(name, path); err != nil {
@@ -89,6 +88,36 @@ func newProject(args []string, stdout, stderr io.Writer) error {
 It runs on SQLite, in a file under database/. Nothing to install. Moving to
 Postgres is DB_CONNECTION in .env and nothing else.
 `, name, path, name)
+	return nil
+}
+
+// skeletonFurniture is what belongs to arandu-io/arandu as a repository and not
+// to a project made from it.
+//
+// The history, for the obvious reason. And skeleton_test.go, which is where the
+// skeleton keeps the checks that read the files it ships: that the workflow runs
+// `aru doctor` without --strict, that arandu.toml pins only what is downloaded,
+// that the committed favicon is a real icon rather than zero bytes.
+//
+// Those files stop being ours right here. An owner may add --strict once their
+// policies are open, comment their own CI in their own language, or replace the
+// icon with a PNG that every browser accepts -- and every one of those would
+// turn that file red for work done correctly. A test that fails somebody for
+// customizing their own project is a test they delete, and what goes with it is
+// the rest of the file it lived in.
+//
+// Everything else travels, tests included: the route answers, the layout wrapped
+// the page, a write without a token is refused. Those are true of an application
+// no matter who wrote the pages.
+var skeletonFurniture = []string{".git", "skeleton_test.go"}
+
+// dropSkeletonFurniture removes it from the freshly cloned project.
+func dropSkeletonFurniture(dir string) error {
+	for _, name := range skeletonFurniture {
+		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+			return fmt.Errorf("removing the skeleton's %s: %w", name, err)
+		}
+	}
 	return nil
 }
 

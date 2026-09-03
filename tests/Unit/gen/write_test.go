@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"sync"
 	"testing"
 
@@ -148,6 +150,128 @@ func TestNoDirectoryOfTheGeneratedPathIsFollowedOutOfTheProject(t *testing.T) {
 			t.Errorf("force=%v: the generator created %v outside the project root", force, entries)
 		}
 	}
+}
+
+// batch is what one `aru make:module` hands to Write: several files, in
+// several directories, written in one call.
+func batch() []gen.File {
+	return []gen.File{
+		{Path: "app/Models/Invoice.go", Content: []byte("package models\n")},
+		{Path: "app/Policies/InvoicePolicy.go", Content: []byte("package policies\n")},
+		{Path: "app/Services/InvoiceService.go", Content: []byte("package services\n")},
+		{Path: "tests/Unit/Invoice_test.go", Content: []byte("package tests\n")},
+	}
+}
+
+// block makes the directory of one file in the batch impossible to create, by
+// occupying its name with a file. It is the deterministic failure: no
+// permission bit to depend on, no error to inject, and it fails on exactly the
+// file the test names.
+func block(t *testing.T, root, path string) string {
+	t.Helper()
+	dir := filepath.Join(root, filepath.FromSlash(filepath.Dir(path)))
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, []byte("not a directory\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// filesUnder lists every file in the tree, so a test can say what a failed run
+// left behind rather than guess at where to look.
+func filesUnder(t *testing.T, root string) []string {
+	t.Helper()
+	var found []string
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			rel, relErr := filepath.Rel(root, p)
+			if relErr != nil {
+				return relErr
+			}
+			found = append(found, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(found)
+	return found
+}
+
+// TestABatchThatFailsAtTheNthFileLeavesTheProjectAsItFoundIt.
+//
+// One `aru make:module` is one batch of files, and it was written one file at a
+// time with no way back. A failure on the fourth left the first three on disk,
+// so rerunning the command reported them as already there and asked for --force
+// to finish a job that had never started -- and what --force then merges into is
+// the debris of the run that failed.
+func TestABatchThatFailsAtTheNthFileLeavesTheProjectAsItFoundIt(t *testing.T) {
+	files := batch()
+	for n := range files {
+		for _, force := range []bool{false, true} {
+			root := t.TempDir()
+			blocker := block(t, root, files[n].Path)
+
+			_, _, err := gen.Write(root, files, force)
+			if err == nil {
+				t.Fatalf("n=%d force=%v: writing into %s succeeded", n, force, blocker)
+			}
+
+			want := []string{filepath.ToSlash(mustRel(t, root, blocker))}
+			if got := filesUnder(t, root); !slices.Equal(got, want) {
+				t.Errorf("n=%d force=%v: the failed batch left %v, and the project had %v", n, force, got, want)
+			}
+		}
+	}
+}
+
+// TestAFailedBatchDoesNotLoseAFileItFound.
+//
+// The other half: --force replaces what is already there, and a batch that
+// stops halfway had already replaced everything before the file it stopped on.
+// The custom block is the part that is not recoverable by rerunning -- it is the
+// hand-written code the generator promises to carry across.
+func TestAFailedBatchDoesNotLoseAFileItFound(t *testing.T) {
+	const kept = "package models\n\n// arandu:begin custom\nfunc Mine() {}\n// arandu:end custom\n"
+
+	for _, force := range []bool{false, true} {
+		root := t.TempDir()
+		files := batch()
+
+		existing := filepath.Join(root, filepath.FromSlash(files[0].Path))
+		if err := os.MkdirAll(filepath.Dir(existing), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(existing, []byte(kept), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		block(t, root, files[2].Path)
+
+		if _, _, err := gen.Write(root, files, force); err == nil {
+			t.Fatalf("force=%v: the batch succeeded", force)
+		}
+
+		body, err := os.ReadFile(existing)
+		if err != nil || string(body) != kept {
+			t.Errorf("force=%v: %s holds %q after the batch failed, and held %q before it",
+				force, files[0].Path, body, kept)
+		}
+	}
+}
+
+func mustRel(t *testing.T, base, path string) string {
+	t.Helper()
+	rel, err := filepath.Rel(base, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rel
 }
 
 // TestAGeneratedPathStaysUnderTheProjectRoot walks the forms a path can take

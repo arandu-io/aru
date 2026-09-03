@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"go/format"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -335,25 +336,59 @@ func Merge(existing, generated []byte) []byte {
 //
 // With --force the existing file is read, merged and replaced, which is the
 // whole of what --force means.
+//
+// The batch is one unit. A command generates several files and a failure on the
+// fourth used to leave the first three behind, so the rerun found them, called
+// them already there and asked for --force to finish a job that had never
+// started -- and what --force then merged into was the debris of the failed run.
+// So a call that returns an error puts back what it found: the files it created
+// are removed, the ones it replaced are restored to their bytes, and the
+// directories it made are gone.
 func Write(root string, files []File, force bool) (written, skipped []string, err error) {
+	var trail []step
+	written, skipped, err = write(root, files, force, &trail)
+	if err != nil {
+		return nil, nil, errors.Join(err, revert(trail))
+	}
+	sort.Strings(written)
+	sort.Strings(skipped)
+	return written, skipped, nil
+}
+
+// step is one change to the project, and what it takes to undo it.
+type step struct {
+	path     string // absolute
+	previous []byte // what was there before, when something was
+	replaced bool
+	dir      string // the topmost directory this step created, if any
+}
+
+func write(root string, files []File, force bool, trail *[]step) (written, skipped []string, err error) {
 	for _, f := range files {
 		path, err := resolveWithin(root, f.Path)
 		if err != nil {
 			return written, skipped, err
 		}
+
+		undo := step{path: path, dir: firstMissing(root, filepath.Dir(path))}
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			// The directory was not made, but an outer one on the way to it may
+			// have been.
+			*trail = append(*trail, step{dir: undo.dir})
 			return written, skipped, err
 		}
 
 		if !force {
 			created, err := createExclusively(path, f.Content)
 			if err != nil {
+				*trail = append(*trail, step{dir: undo.dir})
 				return written, skipped, err
 			}
 			if !created {
 				skipped = append(skipped, f.Path)
 				continue
 			}
+			*trail = append(*trail, undo)
 			written = append(written, f.Path)
 			continue
 		}
@@ -362,21 +397,65 @@ func Write(root string, files []File, force bool) (written, skipped []string, er
 		// each of those three follows a link. What stands here has to be the
 		// generated file itself.
 		if info, statErr := os.Lstat(path); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			*trail = append(*trail, step{dir: undo.dir})
 			return written, skipped, fmt.Errorf("%s is a symlink: --force replaces a generated file, and following one writes outside the project", f.Path)
 		}
 
 		content := f.Content
 		if existing, readErr := os.ReadFile(path); readErr == nil {
+			// The custom blocks are the part of an existing file that rerunning
+			// the command cannot produce again, so they are also what a failed
+			// batch must not take with it.
 			content = Merge(existing, f.Content)
+			undo.previous, undo.replaced = existing, true
 		}
+		*trail = append(*trail, undo)
 		if err := os.WriteFile(path, content, 0o644); err != nil {
 			return written, skipped, err
 		}
 		written = append(written, f.Path)
 	}
-	sort.Strings(written)
-	sort.Strings(skipped)
 	return written, skipped, nil
+}
+
+// revert undoes the trail, most recent first.
+func revert(trail []step) error {
+	var errs []error
+	for i := len(trail) - 1; i >= 0; i-- {
+		s := trail[i]
+		switch {
+		case s.replaced:
+			if err := os.WriteFile(s.path, s.previous, 0o644); err != nil {
+				errs = append(errs, fmt.Errorf("putting %s back: %w", s.path, err))
+			}
+		case s.path != "":
+			if err := os.Remove(s.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("removing %s: %w", s.path, err))
+			}
+		}
+		// Everything under a directory this call created came from this call,
+		// which is why removing it whole is removing only its own work.
+		if s.dir != "" {
+			if err := os.RemoveAll(s.dir); err != nil {
+				errs = append(errs, fmt.Errorf("removing %s: %w", s.dir, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// firstMissing returns the outermost directory of dir that does not exist yet,
+// which is everything MkdirAll is about to create. It is the only way to know
+// afterwards: MkdirAll reports whether it succeeded, not what it made.
+func firstMissing(root, dir string) string {
+	missing := ""
+	for p := filepath.Clean(dir); len(p) > len(filepath.Clean(root)); p = filepath.Dir(p) {
+		if _, err := os.Lstat(p); err == nil {
+			break
+		}
+		missing = p
+	}
+	return missing
 }
 
 // resolveWithin turns one generated path into the absolute path it is written

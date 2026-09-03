@@ -337,7 +337,10 @@ func Merge(existing, generated []byte) []byte {
 // whole of what --force means.
 func Write(root string, files []File, force bool) (written, skipped []string, err error) {
 	for _, f := range files {
-		path := filepath.Join(root, f.Path)
+		path, err := resolveWithin(root, f.Path)
+		if err != nil {
+			return written, skipped, err
+		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return written, skipped, err
 		}
@@ -355,6 +358,13 @@ func Write(root string, files []File, force bool) (written, skipped []string, er
 			continue
 		}
 
+		// --force reads the file, merges its custom blocks and replaces it, and
+		// each of those three follows a link. What stands here has to be the
+		// generated file itself.
+		if info, statErr := os.Lstat(path); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return written, skipped, fmt.Errorf("%s is a symlink: --force replaces a generated file, and following one writes outside the project", f.Path)
+		}
+
 		content := f.Content
 		if existing, readErr := os.ReadFile(path); readErr == nil {
 			content = Merge(existing, f.Content)
@@ -367,6 +377,76 @@ func Write(root string, files []File, force bool) (written, skipped []string, er
 	sort.Strings(written)
 	sort.Strings(skipped)
 	return written, skipped, nil
+}
+
+// resolveWithin turns one generated path into the absolute path it is written
+// at, refusing anything that would land outside root.
+//
+// There are two ways out of a directory and they are answered by different
+// things. A path that climbs is answered by reading the path: [filepath.Join]
+// cleans "app/../.." into a directory above the root and says nothing about it,
+// so the elements are checked before they are joined. A symlinked directory is
+// answered only by the filesystem: the name stays inside the project and
+// MkdirAll follows the link, so every directory on the way is looked at without
+// following it.
+//
+// The last element is not checked here. Both write paths already decide what to
+// do with an occupied one -- a create that cannot be reached through a link, and
+// a --force that refuses a symlink -- and they differ, because a file that is
+// already there is what --force is offered for.
+func resolveWithin(root, rel string) (string, error) {
+	parts, err := pathElements(rel)
+	if err != nil {
+		return "", err
+	}
+
+	path := root
+	for _, part := range parts[:len(parts)-1] {
+		path = filepath.Join(path, part)
+		info, err := os.Lstat(path)
+		if err != nil {
+			// Nothing here yet, so nothing below it either.
+			break
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%s: %s is a symlink, and generating through it writes outside the project", rel, part)
+		}
+	}
+	return filepath.Join(root, filepath.Join(parts...)), nil
+}
+
+// pathElements splits a generated path into its elements, refusing anything
+// that is not a plain relative path.
+//
+// Both separators separate, on every platform. A generated path is written with
+// forward slashes, and a backslash reaches this from input that was built on
+// Windows, where it is a separator -- so "..\.." would be one filename on Unix
+// and two levels up on Windows, and a rule that reads the same path differently
+// depending on where it runs holds only on the machine it was tested on. Same
+// for a volume: "C:\x" is absolute where it means something.
+func pathElements(rel string) ([]string, error) {
+	if rel == "" {
+		return nil, errors.New("a generated file with no path")
+	}
+	if filepath.IsAbs(rel) || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, `\`) ||
+		(len(rel) > 1 && rel[1] == ':') {
+		return nil, fmt.Errorf("%s is not a relative path, and generated files are written under the project root", rel)
+	}
+
+	var parts []string
+	for _, part := range strings.FieldsFunc(rel, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if part == "." {
+			continue
+		}
+		if part == ".." {
+			return nil, fmt.Errorf("%s climbs out of the project root", rel)
+		}
+		parts = append(parts, part)
+	}
+	if len(parts) == 0 {
+		return nil, fmt.Errorf("%s names no file", rel)
+	}
+	return parts, nil
 }
 
 // createExclusively writes the file only if the path is free, and reports

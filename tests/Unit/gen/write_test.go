@@ -94,3 +94,105 @@ func TestWriteDoesNotReachThroughASymlinkStandingWhereTheFileGoes(t *testing.T) 
 		t.Errorf("the bytes landed in %s, which is not the file the generator named", elsewhere)
 	}
 }
+
+// TestForceDoesNotWriteThroughASymlink.
+//
+// --force reads the file, merges the custom blocks and replaces it, and every
+// one of those three follows a link. So a symlink standing where a generated
+// file goes turns --force into a write to wherever it points, with the custom
+// blocks of that file carried into what lands there.
+func TestForceDoesNotWriteThroughASymlink(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.go")
+	const untouched = "package elsewhere\n"
+	if err := os.WriteFile(outside, []byte(untouched), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	const path = "app/Models/Invoice.go"
+	link := filepath.Join(root, filepath.FromSlash(path))
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("this filesystem does not take a symlink: %v", err)
+	}
+
+	if _, _, err := gen.Write(root, []gen.File{{Path: path, Content: []byte("package models\n")}}, true); err == nil {
+		t.Error("--force accepted a path that is a symlink")
+	}
+	if body, err := os.ReadFile(outside); err != nil || string(body) != untouched {
+		t.Errorf("--force wrote through the symlink into %s: %q", outside, body)
+	}
+}
+
+// TestNoDirectoryOfTheGeneratedPathIsFollowedOutOfTheProject.
+//
+// One symlinked directory anywhere along the path is enough: MkdirAll follows it
+// and the file is created on the other side, under a name that reads as if it
+// were in the project. The bytes are outside it, and so is everything the same
+// run writes below that directory.
+func TestNoDirectoryOfTheGeneratedPathIsFollowedOutOfTheProject(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		root := t.TempDir()
+		outside := t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(root, "app")); err != nil {
+			t.Skipf("this filesystem does not take a symlink: %v", err)
+		}
+
+		const path = "app/Models/Invoice.go"
+		if _, _, err := gen.Write(root, []gen.File{{Path: path, Content: []byte("package models\n")}}, force); err == nil {
+			t.Errorf("force=%v: a symlinked directory was generated into", force)
+		}
+		if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+			t.Errorf("force=%v: the generator created %v outside the project root", force, entries)
+		}
+	}
+}
+
+// TestAGeneratedPathStaysUnderTheProjectRoot walks the forms a path can take
+// when it is not the plain relative path the generator promises.
+//
+// Both separators are separators, on every platform. "..\\.." is one filename on
+// Unix and two levels up on Windows, and a rule that reads the string
+// differently depending on where it runs is a rule that holds on the machine it
+// was tested on.
+func TestAGeneratedPathStaysUnderTheProjectRoot(t *testing.T) {
+	for _, path := range []string{
+		"../escaped.go",
+		"app/../../escaped.go",
+		"./../escaped.go",
+		"..",
+		`..\..\escaped.go`,
+		`app\..\..\escaped.go`,
+		"/etc/arandu-escaped.go",
+		`\etc\arandu-escaped.go`,
+		`C:\arandu-escaped.go`,
+		"c:/arandu-escaped.go",
+		"",
+	} {
+		for _, force := range []bool{false, true} {
+			parent := t.TempDir()
+			root := filepath.Join(parent, "project")
+			if err := os.MkdirAll(root, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			_, _, err := gen.Write(root, []gen.File{{Path: path, Content: []byte("package models\n")}}, force)
+			if err == nil {
+				t.Errorf("Write(%q, force=%v) was accepted", path, force)
+			}
+
+			var found []string
+			_ = filepath.WalkDir(parent, func(p string, d os.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					found = append(found, p)
+				}
+				return nil
+			})
+			if len(found) != 0 {
+				t.Errorf("Write(%q, force=%v) wrote %v", path, force, found)
+			}
+		}
+	}
+}

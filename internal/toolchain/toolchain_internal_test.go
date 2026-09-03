@@ -1,8 +1,15 @@
 package toolchain
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -378,6 +385,193 @@ func leftovers(t *testing.T, dir string) []string {
 		}
 	}
 	return found
+}
+
+// release serves what a GitHub release serves: the asset, and the checksums
+// file that says what the asset is.
+func release(t *testing.T, asset string, binary []byte) string {
+	t.Helper()
+	sum := sha256.Sum256(binary)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/"+asset, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(binary)
+	})
+	mux.HandleFunc("/sha256sums.txt", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, "%s  ./%s\n", hex.EncodeToString(sum[:]), asset)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv.URL + "/"
+}
+
+// cached returns a tool whose cache is this test's own directory, and the name
+// of the asset it would download here.
+func cached(t *testing.T, base string) (Tool, string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	tool := Tailwind("v4.3.3")
+	tool.base = base
+	asset, ok := tool.asset(runtime.GOOS, runtime.GOARCH, libc())
+	if !ok {
+		t.Skipf("%s/%s has no published binary to verify", runtime.GOOS, runtime.GOARCH)
+	}
+	return tool, asset
+}
+
+const genuine = "#!/bin/sh\nexit 0\n"
+const altered = "#!/bin/sh\necho whatever the attacker wants\n"
+
+// TestAnAlteredCachedBinaryIsRefused.
+//
+// The download checks the published checksum and the cache hit checked that the
+// file exists, so everything the verification proves is thrown away the moment
+// it is written down. Whatever is at that path afterwards is executed by
+// `aru dev`, `aru build` and `aru view:build`, and replacing it is a write to a
+// file in the home directory.
+func TestAnAlteredCachedBinaryIsRefused(t *testing.T) {
+	tool, asset := cached(t, "")
+	tool.base = release(t, asset, []byte(genuine))
+
+	path, err := tool.Ensure(io.Discard)
+	if err != nil {
+		t.Fatalf("the first download: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(altered), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := tool.Ensure(io.Discard); err == nil {
+		t.Error("the altered binary was handed to the caller to execute")
+	}
+}
+
+// TestAVerifiedCacheNeedsNoNetwork: the check has to be local, or the price of
+// making it is a download on every command.
+func TestAVerifiedCacheNeedsNoNetwork(t *testing.T) {
+	tool, asset := cached(t, "")
+	tool.base = release(t, asset, []byte(genuine))
+
+	first, err := tool.Ensure(io.Discard)
+	if err != nil {
+		t.Fatalf("the first download: %v", err)
+	}
+
+	// Nothing answers here.
+	tool.base = "http://127.0.0.1:1/"
+	second, err := tool.Ensure(io.Discard)
+	if err != nil {
+		t.Errorf("a cache that was verified when it was written: %v", err)
+	}
+	if second != first {
+		t.Errorf("the second call returned %s, want %s", second, first)
+	}
+}
+
+// TestACacheThatCannotBeVouchedForIsRefusedOffline.
+//
+// A binary with nothing recorded about it -- cached before any of this existed,
+// or dropped in by hand -- is checked against the published checksums, and a
+// machine that cannot reach them has no way to tell the genuine one from the
+// other. Running it anyway is the whole of what this refuses.
+func TestACacheThatCannotBeVouchedForIsRefusedOffline(t *testing.T) {
+	tool, _ := cached(t, "http://127.0.0.1:1/")
+	path, err := tool.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := install(path, []byte(genuine)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := tool.Ensure(io.Discard); err == nil {
+		t.Error("a binary nothing could vouch for was handed to the caller to execute")
+	}
+}
+
+// TestAnUnrecordedCacheIsCheckedAgainstThePublishedChecksums: the same binary,
+// with the release reachable. The genuine one is adopted and recorded; the
+// altered one is refused by the checksum that was published for it.
+func TestAnUnrecordedCacheIsCheckedAgainstThePublishedChecksums(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		content string
+		refused bool
+	}{
+		{name: "genuine", content: genuine},
+		{name: "altered", content: altered, refused: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tool, asset := cached(t, "")
+			tool.base = release(t, asset, []byte(genuine))
+
+			path, err := tool.Path()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := install(path, []byte(c.content)); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = tool.Ensure(io.Discard)
+			if c.refused && err == nil {
+				t.Fatal("the cached binary was accepted against a checksum it does not match")
+			}
+			if !c.refused && err != nil {
+				t.Fatalf("a cached binary that matches the published checksum: %v", err)
+			}
+			if c.refused {
+				return
+			}
+
+			// Adopted, so the next call does not have to ask the network again.
+			tool.base = "http://127.0.0.1:1/"
+			if _, err := tool.Ensure(io.Discard); err != nil {
+				t.Errorf("the checked binary was not recorded: %v", err)
+			}
+		})
+	}
+}
+
+// TestConcurrentInstallsPublishOnlyAVerifiedToolchain: two `aru dev` on the same
+// machine race for the same cache path, and what either of them observes has to
+// be a complete binary that its record vouches for -- never one without the
+// other.
+func TestConcurrentInstallsPublishOnlyAVerifiedToolchain(t *testing.T) {
+	tool, asset := cached(t, "")
+	tool.base = release(t, asset, []byte(genuine))
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			path, err := tool.Ensure(io.Discard)
+			if err != nil {
+				t.Errorf("Ensure: %v", err)
+				return
+			}
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Errorf("reading the cached binary: %v", err)
+				return
+			}
+			if string(body) != genuine {
+				t.Errorf("a caller was handed %q to execute", body)
+			}
+		}()
+	}
+	wg.Wait()
+
+	path, err := tool.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left := leftovers(t, filepath.Dir(path)); len(left) != 0 {
+		t.Errorf("concurrent installs left %v behind", left)
+	}
 }
 
 // TestALiveDownloadIsNotSweptFromUnderIt: the sweep decides by tool name, and a

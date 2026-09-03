@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -70,8 +72,106 @@ func defaultHost() string {
 	return "http://127.0.0.1:" + port
 }
 
+// cleartextError is refusing to put the tracing secret on the wire unprotected.
+type cleartextError struct{ destination string }
+
+func (e *cleartextError) Error() string {
+	return fmt.Sprintf("refusing to send the tracing secret to %s in cleartext.\nUse https for anything that is not on this machine", e.destination)
+}
+
+// redirectError is a destination answering with a redirect instead of a trace.
+type redirectError struct{ from, to string }
+
+func (e *redirectError) Error() string {
+	return fmt.Sprintf("%s redirected to %s, and the debug console does not redirect.\nPoint --host at the application itself", e.from, e.to)
+}
+
+// traceTarget parses --host and decides whether the secret may travel to it.
+//
+// The secret is a bearer credential carried in a header: over plaintext every
+// hop between here and the destination reads it, so it leaves this machine only
+// under TLS, and a plaintext destination has to be the loopback interface --
+// which is what tracing a local application is. A scheme that is neither http
+// nor https has no such rule to apply, so it is refused rather than guessed at.
+func traceTarget(host string, withSecret bool) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSuffix(host, "/"))
+	if err != nil {
+		return nil, fmt.Errorf("trace: --host %s is not a URL: %w", host, err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, fmt.Errorf("trace: --host %s is not an http or https URL", host)
+	}
+	if u.Host == "" {
+		return nil, fmt.Errorf("trace: --host %s names no host", host)
+	}
+	if !withSecret || u.Scheme == "https" {
+		return u, nil
+	}
+	// An address is decided here; a name is decided by the resolver, and what it
+	// resolved to is read off the connection instead.
+	if ip := net.ParseIP(u.Hostname()); ip != nil && !ip.IsLoopback() {
+		return nil, fmt.Errorf("trace: %w", &cleartextError{destination: u.Host})
+	}
+	return u, nil
+}
+
+// loopbackPeer reports whether a connection stayed on this machine.
+//
+// It reads the address the connection actually reached rather than the name
+// that was typed, because a name is resolved when the connection is made and
+// resolving it twice can answer twice.
+func loopbackPeer(addr net.Addr) error {
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		host = addr.String()
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	return &cleartextError{destination: addr.String()}
+}
+
+// traceClient is the one client this command uses.
+//
+// It never follows a redirect: net/http drops Authorization and Cookie when a
+// redirect leaves the origin and forwards every other header unchanged, so a
+// destination answering 302 would hand the tracing secret to whoever answers
+// next. The console does not redirect, so nothing legitimate is lost.
+func traceClient(loopbackOnly bool) *http.Client {
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return &redirectError{from: via[len(via)-1].URL.Host, to: req.URL.Redacted()}
+		},
+	}
+	if !loopbackOnly {
+		return client
+	}
+
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dialer.DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		if err := loopbackPeer(conn.RemoteAddr()); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return conn, nil
+	}
+	client.Transport = transport
+	return client
+}
+
 func fetchTrace(host, id, secret string) ([]byte, error) {
-	url := strings.TrimSuffix(host, "/") + "/_arandu/debug"
+	target, err := traceTarget(host, secret != "")
+	if err != nil {
+		return nil, err
+	}
+
+	url := target.String() + "/_arandu/debug"
 	if id != "" {
 		url += "/" + id
 	}
@@ -85,8 +185,16 @@ func fetchTrace(host, id, secret string) ([]byte, error) {
 		req.Header.Set("X-Arandu-Trace", secret)
 	}
 
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	resp, err := traceClient(secret != "" && target.Scheme == "http").Do(req)
 	if err != nil {
+		var redirect *redirectError
+		if errors.As(err, &redirect) {
+			return nil, fmt.Errorf("trace: %w", redirect)
+		}
+		var cleartext *cleartextError
+		if errors.As(err, &cleartext) {
+			return nil, fmt.Errorf("trace: %w", cleartext)
+		}
 		var opErr *net.OpError
 		if errors.As(err, &opErr) {
 			// The most common failure by far, and the message from net/http

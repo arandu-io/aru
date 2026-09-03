@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -199,6 +200,108 @@ func TestNoSecretMeansNoHeader(t *testing.T) {
 	}
 	if present {
 		t.Error("an empty tracing header was sent")
+	}
+}
+
+// TestTheSecretDoesNotFollowARedirect: net/http drops Authorization and Cookie
+// when a redirect leaves the origin and forwards every other header unchanged,
+// so a destination that answers 302 hands the tracing secret to whatever
+// answers next.
+func TestTheSecretDoesNotFollowARedirect(t *testing.T) {
+	var leaked string
+	final := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked = r.Header.Get("X-Arandu-Trace")
+		_, _ = w.Write([]byte(detailJSON))
+	}))
+	defer final.Close()
+
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, final.URL+"/_arandu/debug/abc123?format=json", http.StatusFound)
+	}))
+	defer first.Close()
+
+	_, err := runTrace(t, "abc123", "--host", first.URL, "--secret", "s3cret")
+	if err == nil {
+		t.Error("the redirect was followed and the report printed")
+	}
+	if leaked != "" {
+		t.Errorf("the trace secret reached the redirect target as %q", leaked)
+	}
+}
+
+// TestTheSecretIsRefusedToADestinationOutsideThisMachine: the secret is a bearer
+// credential in a header, and a plaintext request puts it in front of every hop
+// between here and a host somebody typed.
+func TestTheSecretIsRefusedToADestinationOutsideThisMachine(t *testing.T) {
+	// TEST-NET-2, reserved for documentation and never routed.
+	_, err := runTrace(t, "abc123", "--host", "http://198.51.100.7:8080", "--secret", "s3cret")
+	if err == nil {
+		t.Fatal("the secret was sent to a destination outside this machine")
+	}
+	if !strings.Contains(err.Error(), "cleartext") {
+		t.Errorf("the refusal does not say why it refused: %v", err)
+	}
+}
+
+// TestTheDestinationMatrix walks the destinations somebody can type, with and
+// without a secret. The rule is one sentence -- the secret leaves this machine
+// only under TLS -- and the table is what that sentence means for each form.
+func TestTheDestinationMatrix(t *testing.T) {
+	for _, c := range []struct {
+		host       string
+		withSecret bool
+		refused    bool
+		why        string
+	}{
+		{host: "http://127.0.0.1:8080", why: "the local application, which is the whole point"},
+		{host: "http://127.0.0.1:8080", withSecret: true, why: "loopback reads the secret and nothing else does"},
+		{host: "http://[::1]:8080", withSecret: true, why: "the same interface, spelled in IPv6"},
+		{host: "http://localhost:8080", withSecret: true, why: "a name, so the connection decides"},
+		{host: "https://app.example.com", withSecret: true, why: "outside this machine, but under TLS"},
+		{host: "http://app.example.com", withSecret: true, why: "a name, so the connection decides"},
+		{host: "http://198.51.100.7", why: "no secret to lose"},
+		{host: "http://198.51.100.7", withSecret: true, refused: true, why: "the secret would cross the internet in the clear"},
+		{host: "http://10.0.0.5:8080", withSecret: true, refused: true, why: "a private address is still not this machine"},
+		{host: "http://192.168.1.9:8080", withSecret: true, refused: true, why: "a private address is still not this machine"},
+		{host: "http://169.254.169.254", withSecret: true, refused: true, why: "the metadata address of every cloud"},
+		{host: "file:///etc/passwd", refused: true, why: "not a destination this command speaks to"},
+		{host: "gopher://127.0.0.1:70", refused: true, why: "not a destination this command speaks to"},
+		{host: "127.0.0.1:8080", refused: true, why: "no scheme, so no rule to apply"},
+		{host: "https://", refused: true, why: "names no host"},
+	} {
+		_, err := traceTarget(c.host, c.withSecret)
+		if c.refused && err == nil {
+			t.Errorf("traceTarget(%q, secret=%v) was accepted, and %s", c.host, c.withSecret, c.why)
+		}
+		if !c.refused && err != nil {
+			t.Errorf("traceTarget(%q, secret=%v) was refused: %v -- %s", c.host, c.withSecret, err, c.why)
+		}
+	}
+}
+
+// TestARebindingNameIsCaughtByTheConnection: a name that resolves to something
+// outside this machine is refused where the answer is known, which is the
+// address the connection reached. Checking the name instead would be checking
+// the resolution before the one the dial uses.
+func TestARebindingNameIsCaughtByTheConnection(t *testing.T) {
+	for _, c := range []struct {
+		addr    net.Addr
+		refused bool
+	}{
+		{addr: &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080}},
+		{addr: &net.TCPAddr{IP: net.ParseIP("127.0.0.53"), Port: 8080}},
+		{addr: &net.TCPAddr{IP: net.ParseIP("::1"), Port: 8080}},
+		{addr: &net.TCPAddr{IP: net.ParseIP("10.0.0.5"), Port: 8080}, refused: true},
+		{addr: &net.TCPAddr{IP: net.ParseIP("169.254.169.254"), Port: 80}, refused: true},
+		{addr: &net.TCPAddr{IP: net.ParseIP("198.51.100.7"), Port: 8080}, refused: true},
+	} {
+		err := loopbackPeer(c.addr)
+		if c.refused && err == nil {
+			t.Errorf("a connection to %s was allowed to carry the secret in cleartext", c.addr)
+		}
+		if !c.refused && err != nil {
+			t.Errorf("a connection to %s was refused: %v", c.addr, err)
+		}
 	}
 }
 

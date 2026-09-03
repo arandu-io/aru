@@ -62,6 +62,8 @@ func fontAdd(args []string, stdout, stderr io.Writer) error {
 			family, i = next(args, i)
 		case "--metrics-from":
 			metricsFrom, i = next(args, i)
+		case offlineFlag:
+			setOffline()
 		default:
 			if strings.HasPrefix(args[i], "-") {
 				return fmt.Errorf("unknown flag %q", args[i])
@@ -124,6 +126,13 @@ deliberately: a third would be a third file in every binary, and the answer to
 		}
 		fmt.Fprintf(stdout, "vendoring %s as %s\n", file, got.Name)
 	} else {
+		// A catalogue install is a download and nothing else: there is no cached
+		// copy to fall back on, so offline this is always a refusal. The way on
+		// is --file, and the directory named here is where the file it takes ends
+		// up -- so the answer to "what now" is a path rather than "get a network".
+		if offline() {
+			return offlineRefusal(fmt.Sprintf("%q, from the font catalogue", family), filepath.Join(root, fontDir))
+		}
 		fmt.Fprintf(stdout, "fetching %s...\n", family)
 		if got, err = fonts.Fetch(nil, family, weight, subsetList); err != nil {
 			return notInTheCatalogue(family, weight, err)

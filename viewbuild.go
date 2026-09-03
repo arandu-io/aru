@@ -41,10 +41,14 @@ const componentLibrary = "github.com/arandu-io/kyse"
 func viewBuild(args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("view:build", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	refuseNetwork := flags.Bool("offline", false, offlineUsage)
 	// There is deliberately no --watch here. `aru dev` is the loop, and a second
 	// watch implementation is the second way to do one thing.
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("view:build: %w", err)
+	}
+	if *refuseNetwork {
+		setOffline()
 	}
 
 	// A module root, not necessarily a project: a component library has views
@@ -106,7 +110,7 @@ func buildViews(root string, stdout, stderr io.Writer) error {
 		return nil
 	}
 
-	tailwind, err := toolchain.Tailwind(pins.Tailwind).Ensure(stdout)
+	tailwind, err := stylesheetCompiler(pins.Tailwind, stdout)
 	if err != nil {
 		return err
 	}
@@ -128,6 +132,27 @@ func buildViews(root string, stdout, stderr io.Writer) error {
 
 	fmt.Fprintf(stdout, "wrote %s\n", stylesheetOutput)
 	return nil
+}
+
+// stylesheetCompiler is the path to the Tailwind binary, downloaded on first use.
+//
+// Offline the download is refused, and the check is "is it cached" rather than
+// "is the switch on": the binary is kept under the home directory by version, so
+// a machine that has built views before has it and builds exactly as it does
+// online. Only the first build on a cold machine is stopped, which is the one
+// that would otherwise have reported a GitHub URL and a transport error.
+func stylesheetCompiler(version string, stdout io.Writer) (string, error) {
+	tool := toolchain.Tailwind(version)
+	if offline() {
+		cached, err := tool.Path()
+		if err != nil {
+			return "", err
+		}
+		if !exists(cached) {
+			return "", offlineRefusal(tool.Name+" "+tool.Version, cached)
+		}
+	}
+	return tool.Ensure(stdout)
 }
 
 // stylesheetInput is the CSS handed to Tailwind: the project's stylesheet, plus
@@ -247,6 +272,14 @@ func componentLibraryDir(root string) (string, error) {
 			return vendored, nil
 		}
 
+		// Offline, this is where the build stops. The module is required and its
+		// source is nowhere on this machine, so the only way on is a download --
+		// and the person is told which module and which directory rather than
+		// being handed the go command's transport error.
+		if offline() {
+			return "", offlineRefusal(componentLibrary+"@"+version, moduleCache(root, version))
+		}
+
 		// Required, but never extracted: the state of every fresh clone, because
 		// `go list -m` reports an empty directory and does not download.
 		// Fetching it here is what keeps `git clone && aru dev` true.
@@ -294,6 +327,23 @@ func listComponentLibrary(root string) (dir, version string, err error) {
 	return strings.TrimSpace(dir), strings.TrimSpace(version), nil
 }
 
+// moduleCache is where the go command would keep this version of the component
+// library once it had it: the directory `go list -m` reports as soon as the
+// module is on the machine, whether it got there by download or by copy.
+//
+// `go env` is asked rather than assumed because the cache moves -- GOMODCACHE,
+// GOPATH and the default under the home directory are three different answers on
+// three machines, and naming the wrong one is worse than naming none. When it
+// cannot be asked, the project's own vendor directory is the other place the
+// source is allowed to be, and it is one this function can compute.
+func moduleCache(root, version string) string {
+	out, err := goOutput(root, "env", "GOMODCACHE")
+	if cache := strings.TrimSpace(out); err == nil && cache != "" {
+		return filepath.Join(cache, filepath.FromSlash(componentLibrary)+"@"+version)
+	}
+	return filepath.Join(root, "vendor", filepath.FromSlash(componentLibrary))
+}
+
 // goOutput runs the go command in dir and returns what it wrote on stdout,
 // exactly as written.
 //
@@ -304,6 +354,19 @@ func listComponentLibrary(root string) (dir, version string, err error) {
 func goOutput(dir string, args ...string) (string, error) {
 	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
+	if offline() {
+		// The go command dials on its own account: `go list -m` reaches for a
+		// module it cannot place before this program gets to decide anything, so
+		// the refusal has to be given to it rather than kept here. GOPROXY=off
+		// leaves everything already in the cache readable and stops the rest at
+		// the go command's own door, without a socket.
+		//
+		// The toolchain is the second thing it fetches, and it fetches it before
+		// it reads the first line of go.mod. Pinned to what is installed, an
+		// offline build says "this needs go 1.x and you have go 1.y", which is
+		// something to act on; left alone it says "toolchain not available".
+		cmd.Env = append(os.Environ(), "GOPROXY=off", "GOTOOLCHAIN=local")
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

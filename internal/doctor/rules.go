@@ -112,6 +112,7 @@ var rules = []func(*project) []Finding{
 	journeysRunInCI,
 	skipsSayWhy,
 	testsNameNoDriver,
+	requestValidatesByHand,
 }
 
 // 0. A file doctor could not read makes every other rule unreliable.

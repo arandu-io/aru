@@ -22,6 +22,42 @@
   application at the first use instead of asking. The sentence is
   `-placeholder NSCameraUsageDescription=...` when the project gives one, so it
   is in the application's language; otherwise "<Name> uses the camera."
+- `native:build -target-sdk <level>` chooses the Android API level the
+  manifest targets; `-bundle` writes a signed Android App Bundle (`.aab`) for
+  Google Play, under `bin/<name>.aab` unless `-output` says where (and then it
+  must end in `.aab`); `-arch arm64,arm` chooses the architectures an Android
+  package carries, which is the target's own when it is not given. The three
+  are refused for targets that are not Android. A bundle is validated with
+  `bundletool validate` after it is signed.
+
+### Changed
+
+- An Android package targets API 36 by default, the level Google Play requires
+  of new applications and updates since 31 August 2026 (it was 35). The build
+  is refused, with the `sdkmanager` line that fixes it, when the newest platform
+  in the SDK is older than the target, because that platform is what the
+  package is compiled against.
+- The Android manifest says what a store build says, in every build:
+  `android:allowBackup="false"` (a signed-in session is not carried to the cloud
+  or to another phone), `android:usesCleartextTraffic="false"` (the platform's
+  default since API 28, written down), and `android:debuggable` is never
+  written. The activity sets `android:enableOnBackInvokedCallback="false"`
+  from API 33: an application that targets API 36 on Android 16 is no longer
+  called in `onBackPressed`, which is where Ayra hears the back button, and
+  without it the button would close the application from any screen. It stays
+  until the runtime registers an `OnBackInvokedCallback`.
+- bundletool is also found on the PATH, where a package manager installs it,
+  when there is no `bundletool*.jar` in the build-tools directory.
+
+### Fixed
+
+- A bundle signed with a PKCS12 keystore lists its alias with the keystore's
+  password (`-storepass:env`); the key password was passed instead and keytool
+  listed nothing. keytool is asked to speak English, because on a machine in
+  Portuguese the line it writes is "Nome do alias" and the alias was never
+  found; a keystore that lists no alias is refused before jarsigner runs.
+- `native:build -package` makes the directory of `-output` when it does not
+  exist, where zipalign failed with "Unable to open ... as zip archive".
 
 ## [v0.88.0](https://github.com/arandu-io/aru/compare/v0.87.0...v0.88.0) - 2026-11-15
 

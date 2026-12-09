@@ -197,7 +197,7 @@ func TestTheManifestNamesTheIconsItGot(t *testing.T) {
 	manifest, err := androidManifest(manifestData{
 		AppID:      "sh.example.app",
 		MinSDK:     21,
-		TargetSDK:  35,
+		TargetSDK:  36,
 		AppName:    "Example",
 		IconSnip:   `android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"`,
 		Components: []string{notificationIconElement},

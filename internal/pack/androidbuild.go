@@ -486,13 +486,12 @@ func exeAndroid(tmpDir string, tools *androidTools, bi *buildInfo, extraJars, pe
 	for _, lib := range bi.androidLibs {
 		minSDK = max(minSDK, lib.minSDK())
 	}
-	// https://developer.android.com/distribute/best-practices/develop/target-sdk
-	targetSDK := 35
-	if bi.targetsdk > 0 {
-		targetSDK = bi.targetsdk
-	}
-	if minSDK > targetSDK {
-		targetSDK = minSDK
+	targetSDK := androidTargetSDK(bi.targetsdk, minSDK)
+	// The platform the package is compiled against has to know every attribute
+	// the target's manifest is written with, and the store reads the target as
+	// a promise that the application was built for it.
+	if level := platformLevel(filepath.Dir(tools.androidjar)); level < targetSDK {
+		return fmt.Errorf("the target API level is %d and the newest platform in the Android SDK is android-%d; install it with `sdkmanager \"platforms;android-%d\"`, or lower the level with -target-sdk", targetSDK, level, targetSDK)
 	}
 
 	// Compile resources.
@@ -765,6 +764,33 @@ func exeAndroid(tmpDir string, tools *androidTools, bi *buildInfo, extraJars, pe
 	return unsignedAPKZip.Close()
 }
 
+// defaultTargetSDK is the API level a package targets when the project does not
+// choose one: the level Google Play requires of new applications and of every
+// update since 31 August 2026.
+// https://developer.android.com/google/play/requirements/target-sdk
+const defaultTargetSDK = 36
+
+// androidTargetSDK answers the level the manifest declares: the one asked for,
+// or the default, and never below the floor, because a minimum higher than the
+// target raises the target to meet it.
+func androidTargetSDK(asked, minSDK int) int {
+	target := defaultTargetSDK
+	if asked > 0 {
+		target = asked
+	}
+	return max(target, minSDK)
+}
+
+// platformLevel answers the API level of a platform directory, android-36 for
+// instance, and zero for a name that carries none.
+func platformLevel(dir string) int {
+	level, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(dir), "android-"))
+	if err != nil {
+		return 0
+	}
+	return level
+}
+
 func determineJDKVersion() (int, int, bool) {
 	path, err := findJavaC()
 	if err != nil {
@@ -806,27 +832,17 @@ func signAPK(tmpDir string, apkFile string, tools *androidTools, bi *buildInfo) 
 }
 
 func signAAB(tmpDir string, aabFile string, tools *androidTools, bi *buildInfo) error {
-	allBundleTools, err := filepath.Glob(filepath.Join(tools.buildtools, "bundletool*.jar"))
+	bundletool, err := findBundletool(tools.buildtools)
 	if err != nil {
 		return err
 	}
 
-	bundletool := ""
-	for _, v := range allBundleTools {
-		bundletool = v
-		break
-	}
-
-	if bundletool == "" {
-		return fmt.Errorf("bundletool was not found at %s. Download it from https://github.com/google/bundletool/releases and move to the respective folder", tools.buildtools)
-	}
-
 	_, err = runCmd(exec.Command(
-		"java",
-		"-jar", bundletool,
-		"build-bundle",
-		"--modules="+filepath.Join(tmpDir, "app.zip"),
-		"--output="+filepath.Join(tmpDir, "app.aab"),
+		bundletool[0], append(bundletool[1:],
+			"build-bundle",
+			"--modules="+filepath.Join(tmpDir, "app.zip"),
+			"--output="+filepath.Join(tmpDir, "app.aab"),
+		)...,
 	))
 	if err != nil {
 		return err
@@ -842,11 +858,18 @@ func signAAB(tmpDir string, aabFile string, tools *androidTools, bi *buildInfo) 
 		}
 	}
 
+	// The alias is read out of the keystore rather than asked for. Listing a
+	// PKCS12 keystore needs its password, because the certificates inside it are
+	// encrypted with it as well: without one keytool lists nothing and the bundle
+	// was signed under an empty alias. keytool speaks the machine's language, and
+	// on a machine in Portuguese the line is "Nome do alias", so it is asked to
+	// speak English: the line read here is the one it writes.
 	list := exec.Command(
 		"keytool",
+		"-J-Duser.language=en", "-J-Duser.country=US",
 		"-keystore", bi.key,
 		"-list",
-		"-keypass:env", secretEnv,
+		"-storepass:env", secretEnv,
 		"-v",
 	)
 	list.Env = secretEnviron(bi.password)
@@ -861,20 +884,49 @@ func signAAB(tmpDir string, aabFile string, tools *androidTools, bi *buildInfo) 
 			break
 		}
 	}
+	if strings.TrimSpace(alias) == "" {
+		return fmt.Errorf("the keystore %s lists no key to sign the bundle with", bi.key)
+	}
 
+	// One password opens the keystore and the key, which is how keytool makes
+	// a PKCS12 keystore and the only shape the signing options can describe.
 	sign := exec.Command(
 		filepath.Join("jarsigner"),
 		"-sigalg", "SHA256withRSA",
 		"-digestalg", "SHA-256",
 		"-keystore", bi.key,
 		"-storepass:env", secretEnv,
+		"-keypass:env", secretEnv,
 		aabFile,
 		strings.TrimSpace(alias),
 	)
 	sign.Env = secretEnviron(bi.password)
-	_, err = runCmd(sign)
+	if _, err := runCmd(sign); err != nil {
+		return err
+	}
 
+	// The store runs the same checks on upload, and finding out here costs
+	// seconds rather than a rejected release.
+	_, err = runCmd(exec.Command(bundletool[0], append(bundletool[1:], "validate", "--bundle="+aabFile)...))
 	return err
+}
+
+// findBundletool answers the command that runs bundletool: a jar in the
+// build-tools directory, run with java, or a bundletool on the PATH, which is
+// what a package manager installs.
+func findBundletool(buildtools string) ([]string, error) {
+	jars, err := filepath.Glob(filepath.Join(buildtools, "bundletool*.jar"))
+	if err != nil {
+		return nil, err
+	}
+	if len(jars) > 0 {
+		sort.Strings(jars)
+		return []string{"java", "-jar", jars[len(jars)-1]}, nil
+	}
+	if path, err := exec.LookPath("bundletool"); err == nil {
+		return []string{path}, nil
+	}
+	return nil, fmt.Errorf("bundletool was found neither in %s nor on the PATH. Download bundletool-all.jar from https://github.com/google/bundletool/releases into that directory, or install it with a package manager", buildtools)
 }
 
 func zipalign(tools *androidTools, input, output string) error {
@@ -1233,6 +1285,22 @@ func (w *errWriter) Write(p []byte) (n int, err error) {
 // A description in and bytes out: what this file says is what a store lists,
 // which permissions the system grants, and which links open the application --
 // and none of those answers needs an SDK installed to be read back.
+//
+// Three attributes are what a store build has to say, and they are said for
+// every build so that the package a developer tests is the one a store gets.
+// android:debuggable is never written, which leaves it false. android:allowBackup
+// is false: an application signed in to an account keeps its session on the
+// device, and a backup carries it to the cloud and to another phone.
+// android:usesCleartextTraffic is false, which is the platform's own default
+// since API 28 written down; it binds the Java network stacks and a web view,
+// and Go's net package, which does not read it, reaches the server over HTTPS.
+//
+// The activity opts out of the predictive back of API 36. Ayra hears the back
+// button in Activity.onBackPressed, and an application that targets API 36 on
+// Android 16 is never called there: the button would close it from any screen.
+// The attribute keeps onBackPressed until the runtime registers an
+// OnBackInvokedCallback of its own, and it is written from API 33, the first
+// that knows it.
 func androidManifest(data manifestData) ([]byte, error) {
 	tmpl, err := template.New("manifest").Funcs(markup).Parse(
 		`<?xml version="1.0" encoding="utf-8"?>
@@ -1254,13 +1322,16 @@ func androidManifest(data manifestData) ([]byte, error) {
 {{range .Permissions}}	<uses-permission android:name="{{xml .}}"/>
 {{end}}{{range .Features}}	<uses-feature android:{{.}} android:required="false"/>
 {{end}}{{range .TopLevel}}	{{.}}
-{{end}}	<application {{.IconSnip}} android:label="{{xml .AppName}}">
+{{end}}	<application {{.IconSnip}} android:label="{{xml .AppName}}"
+		android:allowBackup="false"
+		android:usesCleartextTraffic="false">
 		<activity android:name="io.arandu.ayra.AyraActivity"
 			android:label="{{xml .AppName}}"
 			android:theme="@style/Theme.AyraApp"
 			android:configChanges="screenSize|screenLayout|smallestScreenSize|orientation|keyboardHidden|uiMode"
 			android:windowSoftInputMode="adjustResize"
-			android:launchMode="singleInstance"
+			android:launchMode="singleInstance"{{if ge .TargetSDK 33}}
+			android:enableOnBackInvokedCallback="false"{{end}}
 			android:exported="true">
 			<intent-filter>
 				<action android:name="android.intent.action.MAIN" />

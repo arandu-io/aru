@@ -33,7 +33,7 @@ func androidCorpus() map[string]manifestData {
 			AppID:       "dev.local.probe",
 			Version:     Semver{Major: 1, Minor: 2, Patch: 3, VersionCode: 4},
 			MinSDK:      16,
-			TargetSDK:   35,
+			TargetSDK:   36,
 			Permissions: []string{"android.permission.INTERNET"},
 			Features:    []string{`glEsVersion="0x00020000"`},
 			AppName:     "Probe",
@@ -42,7 +42,7 @@ func androidCorpus() map[string]manifestData {
 			AppID:     "dev.local.probe",
 			Version:   Semver{Major: 1, Minor: 2, Patch: 3, VersionCode: 4},
 			MinSDK:    16,
-			TargetSDK: 35,
+			TargetSDK: 36,
 			IconSnip:  `android:icon="@mipmap/ic_launcher"`,
 			AppName:   "Probe",
 		},
@@ -50,7 +50,7 @@ func androidCorpus() map[string]manifestData {
 			AppID:     "dev.local.probe",
 			Version:   Semver{Major: 1, Minor: 2, Patch: 3, VersionCode: 4},
 			MinSDK:    16,
-			TargetSDK: 35,
+			TargetSDK: 36,
 			AppName:   "Probe",
 			Schemes:   []string{"probe", "probe-dev"},
 		},
@@ -58,7 +58,7 @@ func androidCorpus() map[string]manifestData {
 			AppID:          "dev.local.probe",
 			Version:        Semver{Major: 1, Minor: 2, Patch: 3, VersionCode: 4},
 			MinSDK:         16,
-			TargetSDK:      35,
+			TargetSDK:      36,
 			AppName:        "Probe",
 			PackageQueries: []string{"com.example.other"},
 		},
@@ -69,21 +69,30 @@ func androidCorpus() map[string]manifestData {
 			AppID:     "dev.local.probe",
 			Version:   Semver{Major: 1, VersionCode: 1},
 			MinSDK:    16,
-			TargetSDK: 35,
+			TargetSDK: 36,
 			AppName:   "Probe",
 		},
 		"sdk-above-the-ceiling": {
 			AppID:     "dev.local.probe",
 			Version:   Semver{Major: 1, VersionCode: 1},
-			MinSDK:    36,
-			TargetSDK: 36,
+			MinSDK:    37,
+			TargetSDK: 37,
+			AppName:   "Probe",
+		},
+		// A target the project lowered below the release that knows the
+		// predictive back attribute, where writing it would not link.
+		"target-below-predictive-back": {
+			AppID:     "dev.local.probe",
+			Version:   Semver{Major: 1, VersionCode: 1},
+			MinSDK:    21,
+			TargetSDK: 32,
 			AppName:   "Probe",
 		},
 		"name-with-markup-in-it": {
 			AppID:     "dev.local.probe",
 			Version:   Semver{Major: 1, VersionCode: 1},
 			MinSDK:    16,
-			TargetSDK: 35,
+			TargetSDK: 36,
 			AppName:   "Faturas & Cobranças",
 		},
 		// What the packages and the libraries add to the application's own
@@ -93,7 +102,7 @@ func androidCorpus() map[string]manifestData {
 			AppID:       "dev.local.probe",
 			Version:     Semver{Major: 1, Minor: 2, Patch: 3, VersionCode: 4},
 			MinSDK:      21,
-			TargetSDK:   35,
+			TargetSDK:   36,
 			Permissions: []string{"android.permission.INTERNET", "android.permission.POST_NOTIFICATIONS"},
 			AppName:     "Probe",
 			TopLevel:    []string{`<permission android:name="dev.local.probe.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" android:protectionLevel="signature"/>`},
@@ -370,5 +379,66 @@ func golden(t *testing.T, platform, name string, got []byte) {
 	}
 	if !bytes.Equal(want, got) {
 		t.Errorf("%s differs from what was recorded.\nRun `go test ./internal/pack -update` and read the diff before keeping it.", path)
+	}
+}
+
+// TestTheAndroidManifestIsAStoreBuild reads the attributes a store review and
+// API 36 depend on out of every manifest in the corpus, so a golden rewritten
+// with -update cannot carry one of them away unnoticed.
+func TestTheAndroidManifestIsAStoreBuild(t *testing.T) {
+	for name, data := range androidCorpus() {
+		body, err := androidManifest(data)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		manifest := string(body)
+		if bytes.Contains(body, []byte("android:debuggable")) {
+			t.Errorf("%s: the manifest says android:debuggable, which a store refuses when true and the toolchain decides when absent", name)
+		}
+		for _, want := range []string{`android:allowBackup="false"`, `android:usesCleartextTraffic="false"`} {
+			if !bytes.Contains(body, []byte(want)) {
+				t.Errorf("%s: the manifest does not say %s:\n%s", name, want, manifest)
+			}
+		}
+		back := bytes.Contains(body, []byte(`android:enableOnBackInvokedCallback="false"`))
+		if data.TargetSDK >= 33 && !back {
+			t.Errorf("%s: targets API %d and does not keep onBackPressed; on Android 16 the back button would close the application from any screen", name, data.TargetSDK)
+		}
+		if data.TargetSDK < 33 && back {
+			t.Errorf("%s: targets API %d and names an attribute its platform does not know", name, data.TargetSDK)
+		}
+	}
+}
+
+// TestThePackageTargetsWhatTheStoreRequires fixes the default at the level
+// Google Play requires, and the two ways it moves: the project asks for
+// another, or a floor above it raises it.
+func TestThePackageTargetsWhatTheStoreRequires(t *testing.T) {
+	for _, c := range []struct{ asked, minSDK, want int }{
+		{0, 21, 36},
+		{35, 21, 35},
+		{37, 21, 37},
+		{0, 37, 37},
+		{30, 33, 33},
+	} {
+		if got := androidTargetSDK(c.asked, c.minSDK); got != c.want {
+			t.Errorf("androidTargetSDK(%d, %d) = %d, want %d", c.asked, c.minSDK, got, c.want)
+		}
+	}
+}
+
+// TestThePlatformLevelIsReadFromItsDirectory reads the level the target is
+// checked against, and answers none for a directory that carries no level --
+// android-36.1, the extension of a release, is not picked as the platform.
+func TestThePlatformLevelIsReadFromItsDirectory(t *testing.T) {
+	for dir, want := range map[string]int{
+		"/sdk/platforms/android-36":   36,
+		"/sdk/platforms/android-35":   35,
+		"/sdk/platforms/android-36.1": 0,
+		"/sdk/platforms/other":        0,
+	} {
+		if got := platformLevel(dir); got != want {
+			t.Errorf("platformLevel(%s) = %d, want %d", dir, got, want)
+		}
 	}
 }

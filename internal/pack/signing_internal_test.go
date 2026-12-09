@@ -91,8 +91,76 @@ func TestAnAABIsSignedWithThePasswordOutOfTheCommandLine(t *testing.T) {
 	if err := signAAB(t.TempDir(), filepath.Join(t.TempDir(), "app.aab"), &androidTools{buildtools: buildtools}, bi); err != nil {
 		t.Fatalf("signAAB: %v", err)
 	}
-	assertHandedOverByEnvironment(t, logOf(t, bin, "keytool"), "keytool", "-keypass:env\n"+secretEnv)
-	assertHandedOverByEnvironment(t, logOf(t, bin, "jarsigner"), "jarsigner", "-storepass:env\n"+secretEnv)
+	// keytool is handed the keystore's password, which is the one a PKCS12
+	// keystore lists its aliases with.
+	keytool := logOf(t, bin, "keytool")
+	assertHandedOverByEnvironment(t, keytool, "keytool", "-storepass:env\n"+secretEnv)
+	// The alias is read from the English line, which keytool writes in the
+	// machine's language unless it is told otherwise.
+	if !strings.Contains(keytool, "-J-Duser.language=en") {
+		t.Errorf("keytool lists in the machine's language, and the alias line is not found on a machine in Portuguese:\n%s", keytool)
+	}
+	jarsigner := logOf(t, bin, "jarsigner")
+	assertHandedOverByEnvironment(t, jarsigner, "jarsigner", "-storepass:env\n"+secretEnv)
+	assertHandedOverByEnvironment(t, jarsigner, "jarsigner", "-keypass:env\n"+secretEnv)
+	if !strings.HasSuffix(strings.TrimSpace(strings.Split(jarsigner, "secret=")[0]), "release") {
+		t.Errorf("jarsigner did not sign with the alias the keystore lists:\n%s", jarsigner)
+	}
+	// The bundle is validated after it is signed, as the store does on upload.
+	if java := logOf(t, bin, "java"); !strings.Contains(java, "validate\n--bundle=") {
+		t.Errorf("the signed bundle was not validated:\n%s", java)
+	}
+}
+
+// A keystore that lists no alias is refused, rather than signed under an empty
+// one: jarsigner then fails with a message about the keystore that does not say
+// the password was what it could not read.
+func TestAKeystoreWithNoAliasIsRefused(t *testing.T) {
+	buildtools := t.TempDir()
+	fakeTool(t, buildtools, "zipalign", "", 0)
+	if err := os.WriteFile(filepath.Join(buildtools, "bundletool-all.jar"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	fakeTool(t, bin, "java", "", 0)
+	fakeTool(t, bin, "keytool", "Keystore type: PKCS12\n", 0)
+	fakeTool(t, bin, "jarsigner", "", 0)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	bi := &buildInfo{key: filepath.Join(t.TempDir(), "release.keystore"), password: testPassword}
+	err := signAAB(t.TempDir(), filepath.Join(t.TempDir(), "app.aab"), &androidTools{buildtools: buildtools}, bi)
+	if err == nil || !strings.Contains(err.Error(), "no key") {
+		t.Fatalf("a keystore with no alias was not refused: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(bin, "jarsigner.log")); err == nil {
+		t.Error("jarsigner ran without an alias")
+	}
+}
+
+// bundletool is found in the build-tools directory first, and on the PATH when
+// it is not there, which is where a package manager puts it.
+func TestBundletoolIsFoundInTheBuildToolsOrOnThePath(t *testing.T) {
+	buildtools := t.TempDir()
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	if _, err := findBundletool(buildtools); err == nil || !strings.Contains(err.Error(), "bundletool") {
+		t.Fatalf("a machine with no bundletool was not told where to put one: %v", err)
+	}
+
+	tool := fakeTool(t, bin, "bundletool", "", 0)
+	got, err := findBundletool(buildtools)
+	if err != nil || len(got) != 1 || got[0] != tool {
+		t.Fatalf("the bundletool on the PATH was not used: %v %v", got, err)
+	}
+
+	jar := filepath.Join(buildtools, "bundletool-all-1.18.3.jar")
+	if err := os.WriteFile(jar, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err = findBundletool(buildtools)
+	if err != nil || strings.Join(got, " ") != "java -jar "+jar {
+		t.Fatalf("the jar in the build-tools was not preferred: %v %v", got, err)
+	}
 }
 
 // The keystore generated when there is none is created with its password in

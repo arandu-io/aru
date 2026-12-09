@@ -234,6 +234,7 @@ window.`,
 		name: "native:build",
 		usage: "aru native:build [-target os/arch] [-output path] [-name text] [-appid id] [-version 1.0.0.1] " +
 			"[-icon image] [-icon-background #rrggbb] [-icon-dark image] [-icon-dark-background #rrggbb] [-package] [-signkey path] [-signpass secret] [-android-lib path] [-ios-lib path] " +
+			"[-target-sdk 36] [-bundle] [-arch arm64,arm] " +
 			"[-google-services file] [-placeholder name=value] [-x] | -list",
 		desc: "compile the native application for one platform",
 		run:  nativeBuild,

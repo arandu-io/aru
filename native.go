@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -110,24 +111,51 @@ func nativeBuild(args []string, stdout, stderr io.Writer) error {
 	if len(*options.iosLibs) > 0 && platform.packages != "ios" {
 		return fmt.Errorf("native:build: -ios-lib is for the iOS targets; %s does not link it", name)
 	}
+	// The three Android settings are refused anywhere else for the same reason:
+	// a flag that is accepted and does nothing reads as a flag that worked.
+	if platform.packages != "android" {
+		android := []struct {
+			flag  string
+			given bool
+		}{{"-target-sdk", *options.targetSDK != 0}, {"-bundle", *options.bundle}, {"-arch", *options.arch != ""}}
+		for _, option := range android {
+			if option.given {
+				return fmt.Errorf("native:build: %s is for the Android targets; %s does not take it", option.flag, name)
+			}
+		}
+	}
+	if *options.targetSDK < 0 {
+		return fmt.Errorf("native:build: -target-sdk %d is not an API level", *options.targetSDK)
+	}
+	archs, err := androidArchs(*options.arch)
+	if err != nil {
+		return err
+	}
 
 	if packaging {
-		packageArch := archOf(name)
+		packageArch := []string{archOf(name)}
 		if platform.packageArch != "" {
-			packageArch = platform.packageArch
+			packageArch = []string{platform.packageArch}
+		}
+		if len(archs) > 0 {
+			packageArch = archs
 		}
 
+		suffix := platform.packageSuffix
+		if *options.bundle {
+			suffix = ".aab"
+		}
 		packageOutput := *options.output
-		if platform.packageSuffix != "" {
+		if suffix != "" {
 			if packageOutput == "" {
 				artifactName := *options.appName
 				if artifactName == "" {
 					artifactName = filepath.Base(root)
 				}
-				packageOutput = filepath.Join(root, "bin", artifactName+platform.packageSuffix)
+				packageOutput = filepath.Join(root, "bin", artifactName+suffix)
 			}
-			if filepath.Ext(packageOutput) != platform.packageSuffix {
-				return fmt.Errorf("native:build: %s writes %s; -output must end in %s", name, platform.packageSuffix, platform.packageSuffix)
+			if filepath.Ext(packageOutput) != suffix {
+				return fmt.Errorf("native:build: %s writes %s; -output must end in %s", name, suffix, suffix)
 			}
 		}
 
@@ -142,6 +170,8 @@ func nativeBuild(args []string, stdout, stderr io.Writer) error {
 			signKey:  *options.signKey,
 			signPass: *options.signPass,
 			verbose:  *options.verbose,
+
+			targetSDK: *options.targetSDK,
 
 			androidLibs:    *options.androidLibs,
 			iosLibs:        *options.iosLibs,
@@ -197,6 +227,10 @@ type nativeBuildOptions struct {
 	signPass *string
 	verbose  *bool
 
+	targetSDK *int
+	bundle    *bool
+	arch      *string
+
 	androidLibs    *stringList
 	iosLibs        *stringList
 	googleServices *string
@@ -232,6 +266,9 @@ func newNativeBuildOptions(output io.Writer) nativeBuildOptions {
 		signKey:        flags.String("signkey", "", "the keystore or provisioning profile to sign with"),
 		signPass:       flags.String("signpass", "", "the password that decrypts the signing key"),
 		verbose:        flags.Bool("x", false, "print the commands the packager runs"),
+		targetSDK:      flags.Int("target-sdk", 0, "the Android API level the application targets (default: 36, which Google Play requires)"),
+		bundle:         flags.Bool("bundle", false, "write a signed Android App Bundle (.aab) for Google Play rather than an APK"),
+		arch:           flags.String("arch", "", "the architectures an Android package carries, as Go names joined by commas: arm64, arm, amd64, 386 (default: the target's)"),
 	}
 }
 
@@ -383,6 +420,27 @@ func listNativeTargets(stdout io.Writer) error {
 	}
 	fmt.Fprintln(stdout, "\n  ! needs a toolchain installed first; the tool says which when it is missing")
 	return nil
+}
+
+// androidArchs answers the architectures -arch names, refusing a name the
+// packager has no toolchain for: it would be compiled as nothing and leave a
+// package with no library in it.
+func androidArchs(value string) ([]string, error) {
+	if value == "" {
+		return nil, nil
+	}
+	known := map[string]bool{"arm64": true, "arm": true, "amd64": true, "386": true}
+	var archs []string
+	for _, arch := range strings.Split(value, ",") {
+		arch = strings.TrimSpace(arch)
+		if !known[arch] {
+			return nil, fmt.Errorf("native:build: -arch %q is not an Android architecture; arm64, arm, amd64 or 386", arch)
+		}
+		if !slices.Contains(archs, arch) {
+			archs = append(archs, arch)
+		}
+	}
+	return archs, nil
 }
 
 // stringList is a flag that may be given more than once.

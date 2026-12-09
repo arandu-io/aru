@@ -75,7 +75,11 @@ plus `help` and `version`. The testing, native and inspection commands, in the w
   string resources the Firebase libraries read, and `-placeholder name=value`
   fills the `${name}` a merged manifest asks for. On iOS `-ios-lib` links an
   `.xcframework`, `.framework`, `.a` or `.dylib`, picking the device or the
-  simulator build and embedding a dynamic one. Nothing is downloaded. On iOS a
+  simulator build and embedding a dynamic one. Nothing is downloaded. On
+  Android the package targets API 36, the level Google Play requires, unless
+  `-target-sdk` says otherwise; `-bundle` writes the signed `.aab` the store
+  takes (signing key from `-signkey`, its password from `ARANDU_SIGNPASS`), and
+  `-arch` chooses the architectures it carries. On iOS a
   push application gets the remote-notification mode, and a provisioning profile
   without the `aps-environment` entitlement is refused before signing.
 - **`aru native:icons <image>`** — draws every icon an application needs from one

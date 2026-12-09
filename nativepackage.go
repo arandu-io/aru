@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -15,7 +16,7 @@ type packageOptions struct {
 	// platform is the packager's name for the target, and arch the
 	// architecture within it.
 	platform string
-	arch     string
+	arch     []string
 
 	// output is where the artifact goes. Empty derives one from the project.
 	output string
@@ -27,6 +28,10 @@ type packageOptions struct {
 	signKey  string
 	signPass string
 	verbose  bool
+
+	// targetSDK is the Android API level the manifest declares. Zero takes the
+	// packager's default.
+	targetSDK int
 
 	// androidLibs, googleServices and placeholders are Android's: the libraries
 	// the Java calls, the project's Firebase configuration, and the values the
@@ -71,6 +76,12 @@ func packageNative(root string, o packageOptions, stdout, stderr io.Writer) erro
 		output = filepath.Join(root, "bin", appName+artifactSuffix(o.platform))
 	}
 
+	// The tools that write the artifact do not make its directory, and zipalign
+	// says so as a file it is "unable to open as zip archive".
+	if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
+		return fmt.Errorf("native:build: %w", err)
+	}
+
 	placeholders := map[string]string{}
 	for _, kv := range o.placeholders {
 		key, value, ok := strings.Cut(kv, "=")
@@ -96,14 +107,17 @@ func packageNative(root string, o packageOptions, stdout, stderr io.Writer) erro
 		SignKey:       o.signKey,
 		SignPass:      o.signPass,
 		PrintCommands: o.verbose,
+		TargetSDK:     o.targetSDK,
 
 		Libraries:      o.androidLibs,
 		IOSLibraries:   o.iosLibs,
 		GoogleServices: o.googleServices,
 		Placeholders:   placeholders,
 	}
-	if o.arch != "" {
-		options.Arch = []string{o.arch}
+	for _, arch := range o.arch {
+		if arch != "" {
+			options.Arch = append(options.Arch, arch)
+		}
 	}
 
 	if err := pack.Build(options, stdout, stderr); err != nil {

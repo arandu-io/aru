@@ -168,6 +168,54 @@ func TestAnIOSLibraryForAnotherPlatformIsRefused(t *testing.T) {
 	}
 }
 
+// TestTheAndroidOptionsAreRefusedElsewhere keeps -target-sdk, -bundle and -arch
+// from being accepted by a build that would ignore them.
+func TestTheAndroidOptionsAreRefusedElsewhere(t *testing.T) {
+	nativeProject(t, true)
+
+	for _, args := range [][]string{
+		{"-target", "ios/arm64", "-target-sdk", "36"},
+		{"-target", "ios/arm64", "-bundle"},
+		{"-target", "darwin/arm64", "-arch", "arm64"},
+	} {
+		var out, errs bytes.Buffer
+		err := nativeBuild(args, &out, &errs)
+		if err == nil || !strings.Contains(err.Error(), args[2]) || !strings.Contains(err.Error(), "Android") {
+			t.Errorf("%v was not refused by name: %v", args, err)
+		}
+	}
+}
+
+// TestAnAndroidArchitectureIsOneThePackagerBuilds refuses a name the packager
+// has no compiler for, which would leave a package with no library in it.
+func TestAnAndroidArchitectureIsOneThePackagerBuilds(t *testing.T) {
+	archs, err := androidArchs("arm64, arm,arm64")
+	if err != nil || strings.Join(archs, ",") != "arm64,arm" {
+		t.Errorf("androidArchs = %v, %v; want arm64,arm", archs, err)
+	}
+	if archs, err := androidArchs(""); err != nil || archs != nil {
+		t.Errorf("no -arch answered %v, %v; want the target's own", archs, err)
+	}
+	if _, err := androidArchs("arm64-v8a"); err == nil || !strings.Contains(err.Error(), "arm64-v8a") {
+		t.Errorf("an ABI name was accepted as an architecture: %v", err)
+	}
+}
+
+// TestABundleIsWrittenAsOne keeps -bundle and -output from disagreeing: a
+// bundle written to a name ending in .apk is a file nothing installs.
+func TestABundleIsWrittenAsOne(t *testing.T) {
+	nativeProject(t, true)
+
+	var out, errs bytes.Buffer
+	err := nativeBuild([]string{"-target", "android/arm64", "-bundle", "-output", "bin/app.apk"}, &out, &errs)
+	if err == nil || !strings.Contains(err.Error(), ".aab") {
+		t.Errorf("a bundle was accepted under an .apk name: %v", err)
+	}
+	if err := nativeBuild([]string{"-target", "android/arm64", "-target-sdk", "-1"}, &out, &errs); err == nil {
+		t.Error("a negative API level was accepted")
+	}
+}
+
 // TestEveryPlatformIsListedWithItsPrice keeps the list from being a list of
 // only the easy ones.
 //
@@ -269,6 +317,9 @@ func TestNativeBuildHelpNamesEveryAcceptedOption(t *testing.T) {
 		"signkey",
 		"signpass",
 		"ios-lib",
+		"target-sdk",
+		"bundle",
+		"arch",
 		"x",
 	} {
 		if !strings.Contains(stdout, "-"+name) {

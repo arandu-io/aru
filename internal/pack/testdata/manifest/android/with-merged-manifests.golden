@@ -4,20 +4,23 @@
 	android:versionCode="4"
 	android:versionName="1.2.3.4">
 	
-	<uses-sdk android:minSdkVersion="21" android:targetSdkVersion="35" />
+	<uses-sdk android:minSdkVersion="21" android:targetSdkVersion="36" />
 	<queries>
 		<intent><action android:name="android.intent.action.VIEW"/></intent>
 	</queries>
 	<uses-permission android:name="android.permission.INTERNET"/>
 	<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 	<permission android:name="dev.local.probe.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" android:protectionLevel="signature"/>
-	<application  android:label="Probe">
+	<application  android:label="Probe"
+		android:allowBackup="false"
+		android:usesCleartextTraffic="false">
 		<activity android:name="io.arandu.ayra.AyraActivity"
 			android:label="Probe"
 			android:theme="@style/Theme.AyraApp"
 			android:configChanges="screenSize|screenLayout|smallestScreenSize|orientation|keyboardHidden|uiMode"
 			android:windowSoftInputMode="adjustResize"
 			android:launchMode="singleInstance"
+			android:enableOnBackInvokedCallback="false"
 			android:exported="true">
 			<intent-filter>
 				<action android:name="android.intent.action.MAIN" />

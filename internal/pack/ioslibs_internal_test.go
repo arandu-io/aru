@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/tools/go/packages"
 )
 
 // onnxruntimeSlices is the AvailableLibraries of a vendor's static
@@ -254,5 +256,51 @@ func TestALibraryThatIsNoneOfTheFourIsRefused(t *testing.T) {
 	_, err := resolveIOSLibrary(path, "ios", "", "arm64")
 	if err == nil || !strings.Contains(err.Error(), ".xcframework") {
 		t.Errorf("a .zip was not refused with what is accepted: %v", err)
+	}
+}
+
+// cameraGraph is an application whose graph imports the camera permission
+// package of the runtime at path.
+func cameraGraph(path string) *packages.Package {
+	camera := &packages.Package{ID: path + "/permission/camera", PkgPath: path + "/permission/camera"}
+	return &packages.Package{ID: "app", PkgPath: "app", Imports: map[string]*packages.Package{camera.PkgPath: camera}}
+}
+
+// TestAnApplicationThatUsesTheCameraSaysWhy keeps the camera from ending the
+// application on iOS: without NSCameraUsageDescription the system kills the
+// process at the first use of the camera instead of asking. The sentence is
+// the project's when it gives one, and is escaped into the property list.
+func TestAnApplicationThatUsesTheCameraSaysWhy(t *testing.T) {
+	const runtimePath = "github.com/arandu-io/ayra/engine/app"
+	build := &buildInfo{name: "probe", target: "ios", minsdk: 13,
+		runtime: runtimePackage{path: runtimePath}, graph: cameraGraph(runtimePath)}
+
+	manifest, err := iosInfoPlist(iosManifestFor(build))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(manifest), "<key>NSCameraUsageDescription</key>\n\t<string>Probe uses the camera.</string>") {
+		t.Errorf("the default sentence is missing:\n%s", manifest)
+	}
+
+	build.placeholders = map[string]string{"NSCameraUsageDescription": "Lê a placa com a câmera & mais"}
+	manifest, err = iosInfoPlist(iosManifestFor(build))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(manifest), "<string>Lê a placa com a câmera &amp; mais</string>") {
+		t.Errorf("the project's sentence is missing or not escaped:\n%s", manifest)
+	}
+	if strings.Contains(string(manifest), "NSMicrophoneUsageDescription") {
+		t.Errorf("a key was declared for a permission nobody imports:\n%s", manifest)
+	}
+
+	build.graph = &packages.Package{ID: "app", PkgPath: "app"}
+	manifest, err = iosInfoPlist(iosManifestFor(build))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(manifest), "UsageDescription") {
+		t.Errorf("an application without the camera declares a usage:\n%s", manifest)
 	}
 }

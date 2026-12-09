@@ -522,6 +522,41 @@ type iosManifestData struct {
 	Schemes              []string
 	// BackgroundModes are the UIBackgroundModes the application declares.
 	BackgroundModes []string
+	// Usages are the Info.plist keys that say why the application asks for a
+	// protected resource, with the sentence the system shows.
+	Usages []iosUsage
+}
+
+// iosUsage is one usage-description key and the sentence the system shows
+// when the application first asks for the resource.
+type iosUsage struct{ Key, Text string }
+
+// iosUsageKeys are the usage-description keys a permission package needs on
+// iOS. Without its key, the first use of the camera or the microphone ends the
+// application: the system refuses to ask a question nobody wrote.
+var iosUsageKeys = map[string]string{
+	"camera":     "NSCameraUsageDescription",
+	"microphone": "NSMicrophoneUsageDescription",
+}
+
+// iosUsages answers the usage descriptions of the permission packages in the
+// graph. The sentence is the -placeholder of the key's own name when the
+// project gives one, which is how it is written in the application's language;
+// otherwise a plain sentence with the application's name stands in.
+func iosUsages(bi *buildInfo) []iosUsage {
+	var usages []iosUsage
+	for _, permission := range []string{"camera", "microphone"} {
+		if !slices.Contains(graphPermissions(bi), permission) {
+			continue
+		}
+		key := iosUsageKeys[permission]
+		text := bi.placeholders[key]
+		if text == "" {
+			text = UppercaseName(bi.name) + " uses the " + permission + "."
+		}
+		usages = append(usages, iosUsage{Key: key, Text: text})
+	}
+	return usages
 }
 
 // iosManifestFor answers what a build says about itself.
@@ -559,6 +594,7 @@ func iosManifestFor(bi *buildInfo) iosManifestData {
 		RequiredCapabilities: requiredCapabilities,
 		Schemes:              bi.schemes,
 		BackgroundModes:      iosBackgroundModes(bi),
+		Usages:               iosUsages(bi),
 	}
 }
 
@@ -650,7 +686,9 @@ func iosInfoPlist(data iosManifestData) ([]byte, error) {
 	<key>UILaunchScreen</key>
 	<true/>{{if .BackgroundModes}}
 	<key>UIBackgroundModes</key>
-	<array>{{range .BackgroundModes}}<string>{{xml .}}</string>{{end}}</array>{{end}}
+	<array>{{range .BackgroundModes}}<string>{{xml .}}</string>{{end}}</array>{{end}}{{range .Usages}}
+	<key>{{.Key}}</key>
+	<string>{{xml .Text}}</string>{{end}}
     {{if .Schemes}}
 	<key>CFBundleURLTypes</key>
 	<array>

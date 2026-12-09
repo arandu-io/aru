@@ -16,6 +16,12 @@
   only what something references, so a library a Go binding opens with
   `dlopen`/`dlsym` -- on iOS, the executable itself -- needs its entry points
   referenced in the application's own cgo.
+- An iOS application whose graph imports the camera or the microphone
+  permission package declares `NSCameraUsageDescription` or
+  `NSMicrophoneUsageDescription`. Without the key the system ends the
+  application at the first use instead of asking. The sentence is
+  `-placeholder NSCameraUsageDescription=...` when the project gives one, so it
+  is in the application's language; otherwise "<Name> uses the camera."
 
 ## [v0.88.0](https://github.com/arandu-io/aru/compare/v0.87.0...v0.88.0) - 2026-11-15
 

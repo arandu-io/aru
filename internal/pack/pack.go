@@ -114,6 +114,13 @@ type Options struct {
 	// it is used under, are the project's.
 	Libraries []string
 
+	// IOSLibraries are the libraries an iOS application links that are not
+	// Go: .xcframework, .framework, .a or .dylib. For each architecture the
+	// build of each that matches the device or the simulator is linked in, and
+	// a dynamic one is also copied into the application's Frameworks and
+	// signed with it. As with Libraries, the packager downloads nothing.
+	IOSLibraries []string
+
 	// GoogleServices is the path of the project's google-services.json, which
 	// the Firebase libraries read their configuration from. Empty looks for the
 	// file beside the application's package, and finding none builds without
@@ -269,7 +276,7 @@ func (o Options) apply(stdout, stderr io.Writer) func() {
 		signKey, signPass                                            string
 		notaryID, notaryPass, notaryTeamID                           string
 		schemes, pkgQueries                                          string
-		libraries, googleServices                                    string
+		libraries, googleServices, iosLibraries                      string
 		placeholders                                                 map[string]string
 		appArgs                                                      []string
 		minsdk, targetsdk                                            int
@@ -282,7 +289,7 @@ func (o Options) apply(stdout, stderr io.Writer) func() {
 		*signKey, *signPass,
 		*notaryID, *notaryPass, *notaryTeamID,
 		*schemes, *pkgQueries,
-		*androidLibs, *googleServicesPath,
+		*androidLibs, *googleServicesPath, *iosLibs,
 		manifestPlaceholders,
 		appArgs,
 		*minsdk, *targetsdk,
@@ -310,6 +317,7 @@ func (o Options) apply(stdout, stderr io.Writer) func() {
 	*schemes = strings.Join(o.Schemes, ",")
 	*pkgQueries = strings.Join(o.Queries, ",")
 	*androidLibs = strings.Join(o.Libraries, string(os.PathListSeparator))
+	*iosLibs = strings.Join(o.IOSLibraries, string(os.PathListSeparator))
 	*googleServicesPath = o.GoogleServices
 	manifestPlaceholders = o.Placeholders
 	*minsdk = o.MinSDK
@@ -327,7 +335,7 @@ func (o Options) apply(stdout, stderr io.Writer) func() {
 		*signKey, *signPass = previous.signKey, previous.signPass
 		*notaryID, *notaryPass, *notaryTeamID = previous.notaryID, previous.notaryPass, previous.notaryTeamID
 		*schemes, *pkgQueries = previous.schemes, previous.pkgQueries
-		*androidLibs, *googleServicesPath = previous.libraries, previous.googleServices
+		*androidLibs, *googleServicesPath, *iosLibs = previous.libraries, previous.googleServices, previous.iosLibraries
 		manifestPlaceholders = previous.placeholders
 		appArgs = previous.appArgs
 		*minsdk, *targetsdk = previous.minsdk, previous.targetsdk
@@ -378,6 +386,7 @@ var (
 	// androidLibs holds the library paths joined with the platform's path list
 	// separator, because a path may contain a comma and may not contain that.
 	androidLibs        = new(string)
+	iosLibs            = new(string)
 	googleServicesPath = new(string)
 	// manifestPlaceholders are the values the manifests' ${name} take.
 	manifestPlaceholders map[string]string

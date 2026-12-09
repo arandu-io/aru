@@ -105,6 +105,11 @@ func nativeBuild(args []string, stdout, stderr io.Writer) error {
 	if packaging && platform.packages == "" {
 		return fmt.Errorf("native:build: %s has no installable artifact; its binary is what ships", name)
 	}
+	// A library named for iOS and a build for anything else would link without
+	// it and fail at the first call into it, far from the flag that was wrong.
+	if len(*options.iosLibs) > 0 && platform.packages != "ios" {
+		return fmt.Errorf("native:build: -ios-lib is for the iOS targets; %s does not link it", name)
+	}
 
 	if packaging {
 		packageArch := archOf(name)
@@ -139,6 +144,7 @@ func nativeBuild(args []string, stdout, stderr io.Writer) error {
 			verbose:  *options.verbose,
 
 			androidLibs:    *options.androidLibs,
+			iosLibs:        *options.iosLibs,
 			googleServices: *options.googleServices,
 			placeholders:   *options.placeholders,
 
@@ -192,6 +198,7 @@ type nativeBuildOptions struct {
 	verbose  *bool
 
 	androidLibs    *stringList
+	iosLibs        *stringList
 	googleServices *string
 	placeholders   *stringList
 
@@ -201,11 +208,13 @@ type nativeBuildOptions struct {
 func newNativeBuildOptions(output io.Writer) nativeBuildOptions {
 	flags := flag.NewFlagSet("native:build", flag.ContinueOnError)
 	flags.SetOutput(output)
-	androidLibs, placeholders := new(stringList), new(stringList)
+	androidLibs, iosLibs, placeholders := new(stringList), new(stringList), new(stringList)
 	flags.Var(androidLibs, "android-lib", "an Android library the application's Java calls: an .aar or .jar, or a directory of them (repeatable)")
+	flags.Var(iosLibs, "ios-lib", "an iOS library the application's cgo links: an .xcframework, a .framework, an .a or a .dylib; the device or simulator build is picked, and a dynamic one is embedded (repeatable)")
 	flags.Var(placeholders, "placeholder", "a value for ${name} in the manifests the packages and libraries carry, as name=value (repeatable)")
 	return nativeBuildOptions{
 		androidLibs:    androidLibs,
+		iosLibs:        iosLibs,
 		placeholders:   placeholders,
 		googleServices: flags.String("google-services", "", "the project's google-services.json (default: the one beside cmd/native, if any)"),
 		flags:          flags,

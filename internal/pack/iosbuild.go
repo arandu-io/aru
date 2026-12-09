@@ -398,10 +398,18 @@ func exeIOS(tmpDir, target, app string, bi *buildInfo) error {
 	exe := filepath.Join(app, appName)
 	lipo := exec.Command("xcrun", "lipo", "-o", exe, "-create")
 	var builds errgroup.Group
+	var embed []iosLibrary
 	for _, a := range bi.archs {
 		clang, cflags, err := iosCompilerFor(target, a, bi.minsdk)
 		if err != nil {
 			return err
+		}
+		libs, err := iosLibrariesFor(bi.iosLibraries, target, a)
+		if err != nil {
+			return err
+		}
+		if embed == nil {
+			embed = libs
 		}
 		cflags = append(cflags, iosDeploymentFlags(target, a, bi.minsdk)...)
 		cflagsLine := strings.Join(cflags, " ")
@@ -414,7 +422,7 @@ func exeIOS(tmpDir, target, app string, bi *buildInfo) error {
 			"-tags", bi.tags,
 			bi.pkgPath,
 		)
-		compile.Env = iosProgramEnv(compile.Env, a, clang, cflagsLine)
+		compile.Env = iosProgramEnv(compile.Env, a, clang, cflagsLine, iosLinkFlags(libs)...)
 		builds.Go(func() error {
 			_, err := runCmd(compile)
 			return err
@@ -424,6 +432,9 @@ func exeIOS(tmpDir, target, app string, bi *buildInfo) error {
 		return err
 	}
 	if _, err := runCmd(lipo); err != nil {
+		return err
+	}
+	if err := embedIOSLibraries(app, embed); err != nil {
 		return err
 	}
 	infoPlist, err := iosInfoPlist(iosManifestFor(bi))
@@ -694,7 +705,21 @@ func iosDeploymentFlags(target, arch string, minsdk int) []string {
 //
 // base is the environment the toolchain is started with, cache included, and
 // the platform's settings are appended to it, which is what makes them win.
-func iosProgramEnv(base []string, arch, clang, cflags string) []string {
+// linkFlags are the project's own libraries (see iosLinkFlags); one that holds
+// a space is quoted, because the go command splits CGO_LDFLAGS on spaces and
+// keeps a quoted string whole.
+func iosProgramEnv(base []string, arch, clang, cflags string, linkFlags ...string) []string {
+	ldflags := "-lresolv " + cflags
+	for _, f := range linkFlags {
+		if strings.ContainsAny(f, " \t") {
+			quote := "'"
+			if strings.Contains(f, quote) {
+				quote = `"`
+			}
+			f = quote + f + quote
+		}
+		ldflags += " " + f
+	}
 	return append(
 		base,
 		"GOOS=ios",
@@ -704,7 +729,7 @@ func iosProgramEnv(base []string, arch, clang, cflags string) []string {
 		"CXX="+clang+"++",
 		"CGO_CFLAGS="+cflags,
 		"CGO_CXXFLAGS="+cflags,
-		"CGO_LDFLAGS=-lresolv "+cflags,
+		"CGO_LDFLAGS="+ldflags,
 	)
 }
 

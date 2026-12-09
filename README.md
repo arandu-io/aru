@@ -73,7 +73,9 @@ plus `help` and `version`. The testing, native and inspection commands, in the w
   project names with `-android-lib` (`.aar`, `.jar`, or a directory of them);
   `-google-services` takes the project's `google-services.json`, turned into the
   string resources the Firebase libraries read, and `-placeholder name=value`
-  fills the `${name}` a merged manifest asks for. Nothing is downloaded. On iOS a
+  fills the `${name}` a merged manifest asks for. On iOS `-ios-lib` links an
+  `.xcframework`, `.framework`, `.a` or `.dylib`, picking the device or the
+  simulator build and embedding a dynamic one. Nothing is downloaded. On iOS a
   push application gets the remote-notification mode, and a provisioning profile
   without the `aps-environment` entitlement is refused before signing.
 - **`aru native:icons <image>`** — draws every icon an application needs from one

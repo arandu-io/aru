@@ -35,6 +35,9 @@ type packageOptions struct {
 	googleServices string
 	placeholders   []string
 
+	// iosLibs are iOS's: the libraries the executable links that are not Go.
+	iosLibs []string
+
 	// iconBackground, iconDark and iconDarkBackground say more about the icon:
 	// the colours its mark sits on, and a picture for the dark appearance.
 	iconBackground     string
@@ -95,6 +98,7 @@ func packageNative(root string, o packageOptions, stdout, stderr io.Writer) erro
 		PrintCommands: o.verbose,
 
 		Libraries:      o.androidLibs,
+		IOSLibraries:   o.iosLibs,
 		GoogleServices: o.googleServices,
 		Placeholders:   placeholders,
 	}

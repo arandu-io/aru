@@ -1,5 +1,22 @@
 # Release Notes
 
+## Unreleased
+
+### Added
+
+- `native:build -ios-lib` links an iOS application with a library that is not
+  Go: an `.xcframework`, a `.framework`, an `.a` or a `.dylib` (repeatable).
+  For an `.xcframework` the build of the device or of the simulator is picked
+  for each architecture from its `Info.plist`; a Mac Catalyst build is never
+  picked. A static library is linked into the executable; a dynamic one is also
+  copied into the application's `Frameworks` and signed with it, and the
+  executable searches there. A path with a space stays one argument. The flag is
+  refused for a target that is not iOS. Nothing is downloaded: the library and
+  the terms it is used under are the project's. A static library contributes
+  only what something references, so a library a Go binding opens with
+  `dlopen`/`dlsym` -- on iOS, the executable itself -- needs its entry points
+  referenced in the application's own cgo.
+
 ## [v0.88.0](https://github.com/arandu-io/aru/compare/v0.87.0...v0.88.0) - 2026-11-15
 
 **Full Changelog**: https://github.com/arandu-io/aru/compare/v0.87.0...v0.88.0

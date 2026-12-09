@@ -152,6 +152,22 @@ func TestAnUnknownPlatformIsRefusedWithWhereToLook(t *testing.T) {
 	}
 }
 
+// TestAnIOSLibraryForAnotherPlatformIsRefused keeps -ios-lib from being
+// accepted by a build that would never link it: the binary would build and
+// fail at the first call into the library, far from the flag that was wrong.
+func TestAnIOSLibraryForAnotherPlatformIsRefused(t *testing.T) {
+	nativeProject(t, true)
+
+	var out, errs bytes.Buffer
+	err := nativeBuild([]string{"-target", "android/arm64", "-ios-lib", "x.xcframework"}, &out, &errs)
+	if err == nil {
+		t.Fatal("an iOS library was accepted for Android")
+	}
+	if !strings.Contains(err.Error(), "-ios-lib") {
+		t.Errorf("the refusal does not name the flag: %v", err)
+	}
+}
+
 // TestEveryPlatformIsListedWithItsPrice keeps the list from being a list of
 // only the easy ones.
 //
@@ -252,6 +268,7 @@ func TestNativeBuildHelpNamesEveryAcceptedOption(t *testing.T) {
 		"icon",
 		"signkey",
 		"signpass",
+		"ios-lib",
 		"x",
 	} {
 		if !strings.Contains(stdout, "-"+name) {

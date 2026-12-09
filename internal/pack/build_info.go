@@ -52,6 +52,10 @@ type buildInfo struct {
 	googleServices string
 	placeholders   map[string]string
 
+	// iosLibraries are the paths of the iOS libraries named for this build:
+	// .xcframework, .framework, .a or .dylib.
+	iosLibraries []string
+
 	// androidJava, androidFragments and androidLibs are what the Android build
 	// reads out of the graph and the libraries: the Java and manifest fragments
 	// the packages carry, and the libraries opened for this build.
@@ -138,6 +142,7 @@ func newBuildInfo(pkgPath string) (*buildInfo, error) {
 		schemes:        getCommaList(*schemes),
 		packageQueries: getCommaList(*pkgQueries),
 		libraries:      splitPaths(*androidLibs),
+		iosLibraries:   splitPaths(*iosLibs),
 		googleServices: or(*googleServicesPath, defaultGoogleServices(pkgMetadata.Dir)),
 		placeholders:   manifestPlaceholders,
 		runtime:        runtimePkg,

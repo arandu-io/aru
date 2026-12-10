@@ -304,3 +304,23 @@ func TestAnApplicationThatUsesTheCameraSaysWhy(t *testing.T) {
 		t.Errorf("an application without the camera declares a usage:\n%s", manifest)
 	}
 }
+
+// TestAnApplicationThatReadsThePositionSaysWhy writes the "when in use"
+// sentence for the location permission package, and never the background one.
+func TestAnApplicationThatReadsThePositionSaysWhy(t *testing.T) {
+	const runtimePath = "github.com/arandu-io/ayra/engine/app"
+	loc := &packages.Package{ID: runtimePath + "/permission/location", PkgPath: runtimePath + "/permission/location"}
+	build := &buildInfo{name: "probe", target: "ios", minsdk: 13, runtime: runtimePackage{path: runtimePath},
+		graph:        &packages.Package{ID: "app", PkgPath: "app", Imports: map[string]*packages.Package{loc.PkgPath: loc}},
+		placeholders: map[string]string{"NSLocationWhenInUseUsageDescription": "Guarda onde cada placa foi lida."}}
+	manifest, err := iosInfoPlist(iosManifestFor(build))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(manifest), "<key>NSLocationWhenInUseUsageDescription</key>\n\t<string>Guarda onde cada placa foi lida.</string>") {
+		t.Errorf("the location sentence is missing:\n%s", manifest)
+	}
+	if strings.Contains(string(manifest), "NSLocationAlways") {
+		t.Errorf("a background location key was declared:\n%s", manifest)
+	}
+}

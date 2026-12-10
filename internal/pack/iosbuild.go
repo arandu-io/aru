@@ -537,6 +537,8 @@ type iosUsage struct{ Key, Text string }
 var iosUsageKeys = map[string]string{
 	"camera":     "NSCameraUsageDescription",
 	"microphone": "NSMicrophoneUsageDescription",
+	// The position while the application is in use, never in the background.
+	"location": "NSLocationWhenInUseUsageDescription",
 }
 
 // iosUsages answers the usage descriptions of the permission packages in the
@@ -545,7 +547,7 @@ var iosUsageKeys = map[string]string{
 // otherwise a plain sentence with the application's name stands in.
 func iosUsages(bi *buildInfo) []iosUsage {
 	var usages []iosUsage
-	for _, permission := range []string{"camera", "microphone"} {
+	for _, permission := range []string{"camera", "microphone", "location"} {
 		if !slices.Contains(graphPermissions(bi), permission) {
 			continue
 		}
